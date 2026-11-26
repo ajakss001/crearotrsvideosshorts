@@ -26,15 +26,34 @@ class ClipItem(BaseModel):
     selected: bool = True
 
 
+class SubtitleSegmentOverride(BaseModel):
+    """Per-segment custom position/scale/rotation override for subtitles."""
+
+    group_index: int
+    x_pct: float = Field(default=0.5, ge=0.05, le=0.95)
+    y_pct: float = Field(default=0.82, ge=0.05, le=0.95)
+    font_size: Optional[int] = Field(default=None, ge=20, le=160)
+    rotation: float = Field(default=0.0, ge=-45.0, le=45.0)
+
+
 class SubtitleStyle(BaseModel):
-    """Visual styling options for CapCut-style ASS subtitles."""
+    """Visual styling and free-position options for CapCut/Premiere-style ASS subtitles."""
 
     font_name: str = "Montserrat ExtraBold"
-    font_size: int = Field(default=68, ge=24, le=140)
-    position: Literal["bottom", "center", "top"] = "bottom"
+    font_size: int = Field(default=68, ge=20, le=160)
+    position: Literal["bottom", "center", "top", "custom"] = "bottom"
+    x_pct: float = Field(default=0.5, ge=0.05, le=0.95)
+    y_pct: float = Field(default=0.82, ge=0.05, le=0.95)
+    box_width_pct: float = Field(default=0.86, ge=0.35, le=0.98)
+    rotation: float = Field(default=0.0, ge=-45.0, le=45.0)
+    auto_fit: bool = True
     highlight_color: Literal["yellow", "red", "green", "white"] = "yellow"
-    words_per_group: int = Field(default=3, ge=1, le=6)
+    words_per_group: int = Field(default=3, ge=1, le=8)
     pop_animation: bool = True
+    viral_preset: Literal["default", "hormozi", "mrbeast", "neon_glow", "pop_bounce"] = "default"
+    auto_emoji: bool = False
+    apply_scope: Literal["all", "segment"] = "all"
+    segment_overrides: list[SubtitleSegmentOverride] = Field(default_factory=list)
 
 
 class CropSettings(BaseModel):
@@ -77,6 +96,28 @@ class LLMSettings(BaseModel):
     api_key: str = ""
 
 
+class LumetriSettings(BaseModel):
+    """Premiere Pro Lumetri-style color grading sliders and optional .cube LUT."""
+
+    preset: Literal["none", "crisp_clean", "moody_dark", "teal_orange", "warm_film"] = "none"
+    exposure: float = Field(default=0.0, ge=-0.35, le=0.35)
+    contrast: float = Field(default=1.0, ge=0.65, le=1.55)
+    saturation: float = Field(default=1.0, ge=0.0, le=2.0)
+    temperature: float = Field(default=0.0, ge=-0.25, le=0.25)
+    sharpness: float = Field(default=0.0, ge=0.0, le=1.0)
+    vignette_strength: float = Field(default=0.0, ge=0.0, le=0.5)
+    lut_id: Optional[str] = None
+
+
+class SfxMarker(BaseModel):
+    """Viral sound effect placed at a clip-relative or project timestamp."""
+
+    id: str
+    name: Literal["whoosh", "pop", "riser", "boom", "glitch", "shutter"]
+    time: float = Field(ge=0.0)
+    volume: float = Field(default=0.75, ge=0.05, le=1.5)
+
+
 class EditEffectsSettings(BaseModel):
     """Premiere Pro, After Effects & CapCut style post-processing presets and toggles."""
 
@@ -84,14 +125,35 @@ class EditEffectsSettings(BaseModel):
     color_grade: bool = True
     sharpen: bool = True
     motion_zoom: bool = True
+    smart_zoom: bool = False
     vignette: bool = False
     fade_transitions: bool = True
     voice_enhance: bool = True
     blur_frame_border: bool = True
     speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    speed_ramp: Literal["none", "fast_in", "hero_slowmo", "ramp_out"] = "none"
+    hook_vfx: Literal["none", "camera_shake", "white_flash", "glitch_rgb", "zoom_blur"] = "none"
     capcut_filter: Literal["none", "warm_sunset", "cold_ice", "bw_noir", "vhs_rgb", "film_grain"] = "none"
     banner_text: str = ""
     banner_style: Literal["white_box", "yellow_box", "red_box", "clean_text"] = "white_box"
+    banner_x_pct: float = Field(default=0.5, ge=0.05, le=0.95)
+    banner_y_pct: float = Field(default=0.14, ge=0.04, le=0.95)
+    banner_width_pct: float = Field(default=0.86, ge=0.35, le=0.98)
+    banner_font_size: int = Field(default=44, ge=20, le=120)
+    banner_rotation: float = Field(default=0.0, ge=-45.0, le=45.0)
+    banner_auto_fit: bool = True
+    lumetri: LumetriSettings = Field(default_factory=LumetriSettings)
+    sfx_markers: list[SfxMarker] = Field(default_factory=list)
+
+
+class HookAnalyzeRequest(BaseModel):
+    """Request payload for deep offline Hook & Retention analysis of a clip."""
+
+    project_id: str
+    clip_start: float = Field(ge=0.0)
+    clip_end: float = Field(gt=0.0)
+    words: list[WordItem] = Field(default_factory=list)
+    banner_text: str = ""
 
 
 class AnalyzeRequest(BaseModel):

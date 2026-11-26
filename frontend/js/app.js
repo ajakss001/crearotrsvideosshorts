@@ -1,7 +1,11 @@
 /** Main application state and UI wiring for ShortCut Studio. */
 
 import {
+  analyzeHook,
   getHealth,
+  getMusicBeats,
+  getSfxList,
+  getWaveform,
   openLocalVideo,
   openOutputFolder,
   pickLocalVideo,
@@ -9,11 +13,13 @@ import {
   startRender,
   startTranscribe,
   subscribeJobEvents,
+  uploadLut,
   uploadMusic,
   uploadVideo,
 } from './api.js';
 import { StudioPlayer } from './player.js';
 import { renderWordsEditor } from './subtitles.js';
+import { StudioTimeline } from './timeline.js';
 
 const state = {
   project: null,
@@ -27,9 +33,18 @@ const state = {
     font_name: 'Montserrat ExtraBold',
     font_size: 68,
     position: 'bottom',
+    x_pct: 0.5,
+    y_pct: 0.82,
+    box_width_pct: 0.86,
+    rotation: 0.0,
+    auto_fit: true,
     highlight_color: 'yellow',
     words_per_group: 3,
     pop_animation: true,
+    viral_preset: 'default',
+    auto_emoji: false,
+    apply_scope: 'all',
+    segment_overrides: [],
   },
   crop: {
     mode: 'autotrack',
@@ -58,24 +73,101 @@ const state = {
     color_grade: true,
     sharpen: true,
     motion_zoom: true,
+    smart_zoom: false,
     vignette: false,
     fade_transitions: true,
     voice_enhance: true,
     blur_frame_border: true,
     speed: 1.0,
+    speed_ramp: 'none',
+    hook_vfx: 'none',
     capcut_filter: 'none',
     banner_text: '',
     banner_style: 'white_box',
+    banner_x_pct: 0.5,
+    banner_y_pct: 0.14,
+    banner_width_pct: 0.86,
+    banner_font_size: 44,
+    banner_rotation: 0.0,
+    banner_auto_fit: true,
+    lumetri: {
+      preset: 'none',
+      exposure: 0.0,
+      contrast: 1.0,
+      saturation: 1.0,
+      temperature: 0.0,
+      sharpness: 0.0,
+      vignette_strength: 0.0,
+      lut_id: null,
+    },
+    sfx_markers: [],
   },
 };
 
+const history = { past: [], future: [] };
+
+function cloneSnapshot() {
+  return JSON.parse(
+    JSON.stringify({
+      clips: state.clips,
+      activeClipId: state.activeClipId,
+      words: state.words,
+      subtitleStyle: state.subtitleStyle,
+      crop: state.crop,
+      silence: state.silence,
+      audio: state.audio,
+      effects: state.effects,
+    })
+  );
+}
+
+function pushHistory() {
+  history.past.push(cloneSnapshot());
+  if (history.past.length > 40) history.past.shift();
+  history.future = [];
+}
+
+function applySnapshot(snap) {
+  if (!snap) return;
+  state.clips = snap.clips;
+  state.activeClipId = snap.activeClipId;
+  state.words = snap.words;
+  state.subtitleStyle = snap.subtitleStyle;
+  state.crop = snap.crop;
+  state.silence = snap.silence;
+  state.audio = snap.audio;
+  state.effects = snap.effects;
+  syncInspectorFromState();
+  renderClipsList();
+  refreshWordsEditor();
+  renderSfxMarkersList();
+  const c = getActiveClip();
+  if (c) selectClip(c.id, true);
+}
+
+function undo() {
+  if (!history.past.length) return;
+  history.future.push(cloneSnapshot());
+  applySnapshot(history.past.pop());
+}
+
+function redo() {
+  if (!history.future.length) return;
+  history.past.push(cloneSnapshot());
+  applySnapshot(history.future.pop());
+}
+
 const $ = (id) => document.getElementById(id);
+
+let timeline = null;
 
 const player = new StudioPlayer(
   {
     mainVideo: $('mainVideo'),
     bgBlurVideo: $('bgBlurVideo'),
     previewFrame: $('previewFrame'),
+    snapGuideX: $('snapGuideX'),
+    snapGuideY: $('snapGuideY'),
     autotrackGuide: $('autotrackGuide'),
     bannerOverlay: $('bannerOverlay'),
     subtitleOverlay: $('subtitleOverlay'),
@@ -88,11 +180,69 @@ const player = new StudioPlayer(
     words: state.subtitlesEnabled ? state.words : [],
     activeClip: getActiveClip(),
   }),
-  (newOffset) => {
-    state.crop.x_offset = newOffset;
-    $('cropXOffset').value = String(newOffset);
-    $('cropXVal').textContent = newOffset.toFixed(2);
-    player.applyCropPreview();
+  {
+    onOffsetDrag: (newOffset) => {
+      state.crop.x_offset = newOffset;
+      $('cropXOffset').value = String(newOffset);
+      $('cropXVal').textContent = newOffset.toFixed(2);
+      player.applyCropPreview();
+    },
+    onOverlayTransform: (ev) => {
+      if (ev.commit) {
+        pushHistory();
+        return;
+      }
+      if (ev.target === 'banner') {
+        if (typeof ev.x_pct === 'number') state.effects.banner_x_pct = ev.x_pct;
+        if (typeof ev.y_pct === 'number') state.effects.banner_y_pct = ev.y_pct;
+        if (typeof ev.font_size === 'number') {
+          state.effects.banner_font_size = ev.font_size;
+          $('fxBannerSize').value = String(ev.font_size);
+          $('bannerSizeVal').textContent = String(ev.font_size);
+        }
+        player.applyCropPreview();
+      } else if (ev.target === 'subtitle') {
+        if (state.subtitleStyle.apply_scope === 'segment' && ev.group_index >= 0) {
+          let ov = state.subtitleStyle.segment_overrides.find((o) => o.group_index === ev.group_index);
+          if (!ov) {
+            ov = {
+              group_index: ev.group_index,
+              x_pct: state.subtitleStyle.x_pct,
+              y_pct: state.subtitleStyle.y_pct,
+              font_size: null,
+              rotation: state.subtitleStyle.rotation,
+            };
+            state.subtitleStyle.segment_overrides.push(ov);
+          }
+          if (typeof ev.x_pct === 'number') ov.x_pct = ev.x_pct;
+          if (typeof ev.y_pct === 'number') ov.y_pct = ev.y_pct;
+          if (typeof ev.font_size === 'number') ov.font_size = ev.font_size;
+        } else {
+          state.subtitleStyle.position = 'custom';
+          if (typeof ev.x_pct === 'number') state.subtitleStyle.x_pct = ev.x_pct;
+          if (typeof ev.y_pct === 'number') state.subtitleStyle.y_pct = ev.y_pct;
+          if (typeof ev.font_size === 'number') {
+            state.subtitleStyle.font_size = ev.font_size;
+            $('subSize').value = String(ev.font_size);
+            $('subSizeVal').textContent = String(ev.font_size);
+          }
+          document.querySelectorAll('#subPosGroup .seg-btn').forEach((b) => {
+            b.classList.toggle('active', b.dataset.val === 'custom');
+          });
+        }
+      }
+    },
+    onTick: (t) => {
+      if (timeline && state.project) {
+        timeline.updateState({
+          currentTime: t,
+          duration: state.project.duration,
+          activeClip: getActiveClip(),
+          clips: state.clips,
+          sfxMarkers: state.effects.sfx_markers,
+        });
+      }
+    },
   }
 );
 
@@ -138,6 +288,33 @@ function syncInspectorFromState() {
   $('cropZoom').value = String(state.crop.zoom);
   $('cropZoomVal').textContent = state.crop.zoom.toFixed(2);
   $('cropMirror').checked = state.crop.mirror;
+
+  $('fxSmartZoom').checked = state.effects.smart_zoom;
+  $('fxSpeedRamp').value = state.effects.speed_ramp;
+  $('fxHookVfx').value = state.effects.hook_vfx;
+  $('fxBannerText').value = state.effects.banner_text;
+  $('fxBannerStyle').value = state.effects.banner_style;
+  $('fxBannerSize').value = String(state.effects.banner_font_size);
+  $('bannerSizeVal').textContent = String(state.effects.banner_font_size);
+  $('fxBannerWidth').value = String(Math.round(state.effects.banner_width_pct * 100));
+  $('bannerWidthVal').textContent = String(Math.round(state.effects.banner_width_pct * 100));
+  $('fxBannerRot').value = String(state.effects.banner_rotation);
+  $('bannerRotVal').textContent = String(state.effects.banner_rotation);
+
+  const lum = state.effects.lumetri;
+  $('lumetriPreset').value = lum.preset;
+  $('lumetriExposure').value = String(lum.exposure);
+  $('lumExpVal').textContent = lum.exposure.toFixed(2);
+  $('lumetriContrast').value = String(lum.contrast);
+  $('lumConVal').textContent = lum.contrast.toFixed(2);
+  $('lumetriSaturation').value = String(lum.saturation);
+  $('lumSatVal').textContent = lum.saturation.toFixed(2);
+  $('lumetriTemp').value = String(lum.temperature);
+  $('lumTempVal').textContent = lum.temperature.toFixed(2);
+  $('lumetriSharp').value = String(lum.sharpness);
+  $('lumSharpVal').textContent = lum.sharpness.toFixed(2);
+  $('lumetriVig').value = String(lum.vignette_strength);
+  $('lumVigVal').textContent = lum.vignette_strength.toFixed(2);
 
   const panMode = ['center', 'zoom_pan', 'split_top'].includes(state.crop.mode);
   $('xOffsetRow').classList.toggle('hidden', !panMode);
@@ -317,7 +494,7 @@ function setupUploadScreen() {
 
 /* ---------- Screen 2: Studio ---------- */
 
-function openStudio() {
+async function openStudio() {
   $('screenUpload').classList.add('hidden');
   $('screenStudio').classList.remove('hidden');
   $('btnNewProject').classList.remove('hidden');
@@ -325,15 +502,33 @@ function openStudio() {
   player.loadSource(state.project.media_url);
   syncInspectorFromState();
 
+  if (timeline) {
+    timeline.setHeatmap([]);
+    timeline.updateState({
+      currentTime: 0,
+      duration: state.project.duration,
+      activeClip: getActiveClip(),
+      clips: state.clips,
+      sfxMarkers: state.effects.sfx_markers,
+    });
+  }
+
   if (state.clips.length) {
     selectClip(state.clips[0].id);
   } else {
     renderClipsList();
     refreshWordsEditor();
   }
+
+  try {
+    const wf = await getWaveform(state.project.project_id, 500);
+    if (timeline && wf?.peaks) timeline.setWaveform(wf.peaks);
+  } catch {
+    // Non-fatal if waveform fails
+  }
 }
 
-function selectClip(clipId) {
+function selectClip(clipId, skipSeek = false) {
   state.activeClipId = clipId;
   const clip = getActiveClip();
   renderClipsList();
@@ -349,8 +544,17 @@ function selectClip(clipId) {
   $('rangeEnd').value = String(clip.end);
   $('numEnd').value = String(clip.end);
 
-  player.seekTo(clip.start);
+  if (!skipSeek) player.seekTo(clip.start);
   refreshWordsEditor();
+  if (timeline) {
+    timeline.updateState({
+      currentTime: skipSeek ? $('mainVideo').currentTime : clip.start,
+      duration: maxDur,
+      activeClip: clip,
+      clips: state.clips,
+      sfxMarkers: state.effects.sfx_markers,
+    });
+  }
 }
 
 function renderClipsList() {
@@ -463,15 +667,260 @@ function setupSegmented(containerId, onSelect) {
   });
 }
 
+function renderSfxMarkersList() {
+  const el = $('sfxMarkersList');
+  if (!el) return;
+  if (!state.effects.sfx_markers.length) {
+    el.innerHTML = '<div class="muted-small">SFX на таймлайне пока не добавлены.</div>';
+    return;
+  }
+  el.innerHTML = '';
+  for (const m of state.effects.sfx_markers) {
+    const chip = document.createElement('span');
+    chip.className = 'sfx-marker-chip';
+    chip.innerHTML = `🔊 ${m.name} @ ${m.time.toFixed(1)}s <button type="button" title="Удалить">✕</button>`;
+    chip.querySelector('button').addEventListener('click', () => {
+      pushHistory();
+      state.effects.sfx_markers = state.effects.sfx_markers.filter((x) => x.id !== m.id);
+      renderSfxMarkersList();
+      timeline?.setSfxMarkers(state.effects.sfx_markers);
+    });
+    el.appendChild(chip);
+  }
+}
+
+function razorSplitActiveClip() {
+  const clip = getActiveClip();
+  if (!clip || !state.project) return;
+  const t = Number(($('mainVideo').currentTime || 0).toFixed(2));
+  if (t <= clip.start + 0.4 || t >= clip.end - 0.4) {
+    alert('Поставьте ползунок внутрь текущего клипа (минимум 0.4с от краёв), чтобы разрезать.');
+    return;
+  }
+  pushHistory();
+  const oldEnd = clip.end;
+  clip.end = t;
+  const newClip = {
+    id: `split_${Date.now()}`,
+    title: `${clip.title} (ч.2)`,
+    start: t,
+    end: oldEnd,
+    score: clip.score,
+    reason: 'Разрезано инструментом Бритва (C)',
+    selected: true,
+  };
+  const idx = state.clips.findIndex((c) => c.id === clip.id);
+  state.clips.splice(idx + 1, 0, newClip);
+  updateActiveClipBounds(clip.start, clip.end);
+}
+
+async function initSfxCatalog() {
+  const container = $('sfxCatalogList');
+  if (!container) return;
+  try {
+    const res = await getSfxList();
+    container.innerHTML = '';
+    for (const item of res.items || []) {
+      const row = document.createElement('div');
+      row.className = 'sfx-item-row';
+      row.innerHTML = `
+        <span class="sfx-label">${item.label}</span>
+        <div class="sfx-btns">
+          <button type="button" class="btn btn-xs btn-ghost sfx-play" title="Прослушать">▶</button>
+          <button type="button" class="btn btn-xs btn-secondary sfx-add" title="Добавить на текущую позицию ползунка">+ Таймлайн</button>
+        </div>
+      `;
+      row.querySelector('.sfx-play').addEventListener('click', () => {
+        const audio = new Audio(item.preview_url);
+        audio.play().catch(() => {});
+      });
+      row.querySelector('.sfx-add').addEventListener('click', () => {
+        if (!state.project) return;
+        pushHistory();
+        const t = Number(($('mainVideo').currentTime || 0).toFixed(2));
+        state.effects.sfx_markers.push({
+          id: `sfx_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+          name: item.id,
+          time: t,
+          volume: 0.8,
+        });
+        renderSfxMarkersList();
+        timeline?.setSfxMarkers(state.effects.sfx_markers);
+      });
+      container.appendChild(row);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function renderHookAudit(data) {
+  $('hookResultsBox').classList.remove('hidden');
+  const sc = Number(data.hook_score || 0);
+  const circle = $('hookScoreCircle');
+  circle.textContent = String(sc);
+  circle.className = `hook-score-circle ${sc >= 75 ? 'good' : sc >= 50 ? 'mid' : 'low'}`;
+
+  const bd = data.breakdown || {};
+  $('hbarAudio').style.width = `${bd.audio || 0}%`;
+  $('hvalAudio').textContent = String(bd.audio || 0);
+  $('hbarVisual').style.width = `${bd.visual || 0}%`;
+  $('hvalVisual').textContent = String(bd.visual || 0);
+  $('hbarNlp').style.width = `${bd.nlp || 0}%`;
+  $('hvalNlp').textContent = String(bd.nlp || 0);
+
+  const m = data.metrics || {};
+  $('hookMetricsGrid').innerHTML = `
+    <div class="hm-pill">Тишина в начале: <strong>${m.leading_silence_sec ?? 0}s</strong></div>
+    <div class="hm-pill">Темп речи: <strong>${m.speech_wps ?? 0} сл/с</strong></div>
+    <div class="hm-pill">Лицо в кадре: <strong>${m.face_in_hook ? 'Да' : 'Нет'}</strong></div>
+    <div class="hm-pill">Яркость: <strong>${m.avg_brightness ?? 0}</strong></div>
+  `;
+
+  if (timeline && data.heatmap) {
+    timeline.setHeatmap(data.heatmap);
+  }
+
+  const list = $('hookSuggestionsList');
+  list.innerHTML = '';
+  if (!(data.suggestions || []).length) {
+    list.innerHTML = '<div class="muted-small">Отлично! Критических проблем удержания не найдено.</div>';
+    return;
+  }
+  for (const sug of data.suggestions) {
+    const card = document.createElement('div');
+    card.className = `sug-card sev-${sug.severity || 'medium'}`;
+    card.innerHTML = `
+      <div class="sug-title">${sug.title}</div>
+      <div class="sug-detail">${sug.detail}</div>
+      <button type="button" class="btn btn-xs btn-primary">${sug.action_label}</button>
+    `;
+    card.querySelector('button').addEventListener('click', () => {
+      pushHistory();
+      const clip = getActiveClip();
+      if (sug.action === 'trim_start' && clip) {
+        updateActiveClipBounds(Number(sug.value), clip.end);
+      } else if (sug.action === 'enable_smart_zoom') {
+        state.effects.smart_zoom = true;
+        $('fxSmartZoom').checked = true;
+      } else if (sug.action === 'add_hook_banner') {
+        state.effects.banner_text = String(sug.value || 'Watch this...');
+        $('fxBannerText').value = state.effects.banner_text;
+        player.applyCropPreview();
+      } else if (sug.action === 'enable_jump_cut') {
+        state.silence.enabled = true;
+        $('silenceEnabled').checked = true;
+      } else if (sug.action === 'boost_exposure') {
+        state.effects.lumetri.exposure = Number(sug.value || 0.12);
+        syncInspectorFromState();
+      }
+      card.querySelector('button').textContent = '✓ Применено';
+      card.querySelector('button').disabled = true;
+    });
+    list.appendChild(card);
+  }
+}
+
 function setupStudioControls() {
-  // Tabs
+  timeline = new StudioTimeline($('timelineCanvas'), $('timelineScrollWrap'), {
+    onSeek: (sec) => player.seekTo(sec),
+    onTrimChange: (s, e, commit) => {
+      if (commit) pushHistory();
+      updateActiveClipBounds(s, e);
+    },
+    onZoomChange: (z) => {
+      $('timelineZoom').value = String(z);
+    },
+    onDeleteSfx: (id) => {
+      pushHistory();
+      state.effects.sfx_markers = state.effects.sfx_markers.filter((m) => m.id !== id);
+      renderSfxMarkersList();
+      timeline.setSfxMarkers(state.effects.sfx_markers);
+    },
+  });
+
+  // Tabs (Subtitles / Style / Hook Analyzer)
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
       document.querySelectorAll('.tab-content').forEach((t) => t.classList.remove('active'));
       btn.classList.add('active');
-      $(btn.dataset.tab === 'subtitles' ? 'tabSubtitles' : 'tabStyle').classList.add('active');
+      const map = { subtitles: 'tabSubtitles', style: 'tabStyle', analyze: 'tabAnalyze' };
+      $(map[btn.dataset.tab] || 'tabSubtitles').classList.add('active');
     });
+  });
+
+  // Transport, Razor, Undo/Redo & Timeline Zoom
+  $('btnStepBack').addEventListener('click', () => player.stepFrames(-1));
+  $('btnStepFwd').addEventListener('click', () => player.stepFrames(1));
+  $('btnRazorSplit').addEventListener('click', razorSplitActiveClip);
+  $('btnUndo').addEventListener('click', undo);
+  $('btnRedo').addEventListener('click', redo);
+  $('timelineZoom').addEventListener('input', (e) => timeline.setZoom(Number(e.target.value)));
+  $('chkSnapBeat').addEventListener('change', (e) => timeline.setSnapToBeat(e.target.checked));
+
+  // Global Premiere/CapCut Hotkeys (outside inputs)
+  window.addEventListener('keydown', (e) => {
+    if ($('screenStudio').classList.contains('hidden')) return;
+    const tag = (document.activeElement?.tagName || '').toUpperCase();
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || document.activeElement?.isContentEditable) return;
+
+    if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') {
+      e.preventDefault();
+      if (e.shiftKey) redo();
+      else undo();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.code === 'KeyY') {
+      e.preventDefault();
+      redo();
+      return;
+    }
+    if (e.code === 'Space') {
+      e.preventDefault();
+      player.togglePlay();
+    } else if (e.code === 'ArrowLeft') {
+      e.preventDefault();
+      if (e.shiftKey) player.seekTo(($('mainVideo').currentTime || 0) - 1.0);
+      else player.stepFrames(-1);
+    } else if (e.code === 'ArrowRight') {
+      e.preventDefault();
+      if (e.shiftKey) player.seekTo(($('mainVideo').currentTime || 0) + 1.0);
+      else player.stepFrames(1);
+    } else if (e.code === 'KeyJ') {
+      player.seekTo(($('mainVideo').currentTime || 0) - 2.0);
+    } else if (e.code === 'KeyK') {
+      $('mainVideo').pause();
+    } else if (e.code === 'KeyL') {
+      player.seekTo(($('mainVideo').currentTime || 0) + 2.0);
+    } else if (e.code === 'KeyC' && !e.ctrlKey) {
+      razorSplitActiveClip();
+    }
+  });
+
+  initSfxCatalog();
+  renderSfxMarkersList();
+
+  $('btnAnalyzeHook').addEventListener('click', async () => {
+    const clip = getActiveClip();
+    if (!state.project || !clip) return;
+    $('btnAnalyzeHook').disabled = true;
+    $('btnAnalyzeHook').textContent = '⏳ Анализ...';
+    try {
+      const res = await analyzeHook({
+        project_id: state.project.project_id,
+        clip_start: clip.start,
+        clip_end: clip.end,
+        words: state.subtitlesEnabled ? state.words : [],
+        banner_text: state.effects.banner_text,
+      });
+      renderHookAudit(res);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      $('btnAnalyzeHook').disabled = false;
+      $('btnAnalyzeHook').textContent = '🔍 Анализировать';
+    }
   });
 
   // Clips actions
@@ -525,10 +974,11 @@ function setupStudioControls() {
     }
   });
 
-  // Premiere Pro & Effects controls
+  // Premiere Pro, AE & Lumetri controls
   const fxIds = [
     ['fxColorGrade', 'color_grade'],
     ['fxMotionZoom', 'motion_zoom'],
+    ['fxSmartZoom', 'smart_zoom'],
     ['fxSharpen', 'sharpen'],
     ['fxVignette', 'vignette'],
     ['fxFades', 'fade_transitions'],
@@ -542,15 +992,61 @@ function setupStudioControls() {
     });
   };
   $('fxPreset').addEventListener('change', (e) => {
+    pushHistory();
     state.effects.preset = e.target.value;
     syncFxDisabled();
   });
   fxIds.forEach(([elId, key]) => {
     $(elId).addEventListener('change', (e) => {
+      pushHistory();
       state.effects[key] = e.target.checked;
     });
   });
   syncFxDisabled();
+
+  $('fxSpeedRamp').addEventListener('change', (e) => {
+    pushHistory();
+    state.effects.speed_ramp = e.target.value;
+  });
+  $('fxHookVfx').addEventListener('change', (e) => {
+    pushHistory();
+    state.effects.hook_vfx = e.target.value;
+  });
+
+  // Lumetri Panel
+  $('lumetriPreset').addEventListener('change', (e) => {
+    pushHistory();
+    state.effects.lumetri.preset = e.target.value;
+    player.applyCropPreview();
+  });
+  const lumSliders = [
+    ['lumetriExposure', 'exposure', 'lumExpVal'],
+    ['lumetriContrast', 'contrast', 'lumConVal'],
+    ['lumetriSaturation', 'saturation', 'lumSatVal'],
+    ['lumetriTemp', 'temperature', 'lumTempVal'],
+    ['lumetriSharp', 'sharpness', 'lumSharpVal'],
+    ['lumetriVig', 'vignette_strength', 'lumVigVal'],
+  ];
+  lumSliders.forEach(([id, key, valId]) => {
+    $(id).addEventListener('input', (e) => {
+      const v = Number(e.target.value);
+      state.effects.lumetri[key] = v;
+      $(valId).textContent = v.toFixed(2);
+      player.applyCropPreview();
+    });
+  });
+  $('lutFileInput').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    $('lutStatus').textContent = 'Загрузка LUT...';
+    try {
+      const res = await uploadLut(f);
+      state.effects.lumetri.lut_id = res.lut_id;
+      $('lutStatus').textContent = `✅ ${res.filename}`;
+    } catch (err) {
+      $('lutStatus').textContent = `Ошибка: ${err.message}`;
+    }
+  });
 
   // Trim sliders & inputs
   $('rangeStart').addEventListener('input', (e) => {
@@ -578,13 +1074,34 @@ function setupStudioControls() {
     if (clip) updateActiveClipBounds(clip.start, $('mainVideo').currentTime);
   });
 
-  // Subtitle style controls
+  // Subtitle style controls (Viral Presets, Free Positioning & Auto-fit)
+  $('subViralPreset').addEventListener('change', (e) => {
+    pushHistory();
+    state.subtitleStyle.viral_preset = e.target.value;
+  });
   $('subFont').addEventListener('change', (e) => {
     state.subtitleStyle.font_name = e.target.value;
   });
   $('subSize').addEventListener('input', (e) => {
     state.subtitleStyle.font_size = Number(e.target.value);
     $('subSizeVal').textContent = e.target.value;
+  });
+  $('subBoxWidth').addEventListener('input', (e) => {
+    state.subtitleStyle.box_width_pct = Number(e.target.value) / 100;
+    $('subBoxWVal').textContent = e.target.value;
+  });
+  $('subRot').addEventListener('input', (e) => {
+    state.subtitleStyle.rotation = Number(e.target.value);
+    $('subRotVal').textContent = e.target.value;
+  });
+  $('subScope').addEventListener('change', (e) => {
+    state.subtitleStyle.apply_scope = e.target.value;
+  });
+  $('subAutoEmoji').addEventListener('change', (e) => {
+    state.subtitleStyle.auto_emoji = e.target.checked;
+  });
+  $('subAutoFit').addEventListener('change', (e) => {
+    state.subtitleStyle.auto_fit = e.target.checked;
   });
   $('subGroupSize').addEventListener('change', (e) => {
     state.subtitleStyle.words_per_group = Number(e.target.value);
@@ -594,7 +1111,13 @@ function setupStudioControls() {
   });
 
   setupSegmented('subPosGroup', (val) => {
+    pushHistory();
     state.subtitleStyle.position = val;
+    const posY = { top: 0.16, center: 0.5, bottom: 0.82 };
+    if (posY[val] !== undefined) {
+      state.subtitleStyle.x_pct = 0.5;
+      state.subtitleStyle.y_pct = posY[val];
+    }
   });
 
   document.querySelectorAll('#subColorGroup .swatch').forEach((sw) => {
@@ -651,6 +1174,25 @@ function setupStudioControls() {
     state.effects.banner_style = e.target.value;
     player.applyCropPreview();
   });
+  $('fxBannerAutoFit').addEventListener('change', (e) => {
+    state.effects.banner_auto_fit = e.target.checked;
+    player.applyCropPreview();
+  });
+  $('fxBannerSize').addEventListener('input', (e) => {
+    state.effects.banner_font_size = Number(e.target.value);
+    $('bannerSizeVal').textContent = e.target.value;
+    player.applyCropPreview();
+  });
+  $('fxBannerWidth').addEventListener('input', (e) => {
+    state.effects.banner_width_pct = Number(e.target.value) / 100;
+    $('bannerWidthVal').textContent = e.target.value;
+    player.applyCropPreview();
+  });
+  $('fxBannerRot').addEventListener('input', (e) => {
+    state.effects.banner_rotation = Number(e.target.value);
+    $('bannerRotVal').textContent = e.target.value;
+    player.applyCropPreview();
+  });
   $('btnSafeZone').addEventListener('click', () => {
     $('safeZoneOverlay').classList.toggle('hidden');
     $('btnSafeZone').classList.toggle('active');
@@ -703,11 +1245,14 @@ function setupStudioControls() {
   $('musicFileInput').addEventListener('change', async (e) => {
     const f = e.target.files[0];
     if (!f) return;
-    $('musicStatus').textContent = 'Загрузка трека...';
+    $('musicStatus').textContent = 'Загрузка трека и анализ битов...';
     try {
       const res = await uploadMusic(f);
       state.audio.music_id = res.music_id;
-      $('musicStatus').textContent = `✅ ${res.filename}`;
+      const beatsRes = await getMusicBeats(res.music_id).catch(() => ({ beats: [] }));
+      const beats = beatsRes.beats || [];
+      timeline?.setBeats(beats);
+      $('musicStatus').textContent = `✅ ${res.filename} (${beats.length} битов)`;
     } catch (err) {
       $('musicStatus').textContent = `Ошибка: ${err.message}`;
     }

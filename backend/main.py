@@ -17,6 +17,7 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from .analyzer import analyze_clip_hook_and_retention
 from .config import (
     ALLOWED_AUDIO_EXTENSIONS,
     ALLOWED_VIDEO_EXTENSIONS,
@@ -28,8 +29,15 @@ from .config import (
     find_ffprobe,
 )
 from .highlights import find_highlights
-from .models import AnalyzeRequest, LocalPathRequest, RenderRequest, TranscribeRequest
+from .models import (
+    AnalyzeRequest,
+    HookAnalyzeRequest,
+    LocalPathRequest,
+    RenderRequest,
+    TranscribeRequest,
+)
 from .renderer import probe_video, render_clip
+from .sfx import SFX_CATALOG, detect_music_beats, ensure_sfx_file, extract_waveform_peaks
 from .transcriber import is_cuda_available, transcribe_video
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -264,6 +272,86 @@ async def upload_music(file: UploadFile = File(...)) -> dict[str, str]:
             out_f.write(chunk)
 
     return {"music_id": music_id, "filename": filename}
+
+
+@app.post("/api/upload-lut")
+async def upload_lut(file: UploadFile = File(...)) -> dict[str, str]:
+    """Upload a .cube 3D LUT file for Lumetri color grading."""
+    filename = Path(file.filename or "look.cube").name
+    if Path(filename).suffix.lower() != ".cube":
+        raise HTTPException(status_code=400, detail="Поддерживаются только LUT-файлы формата .cube")
+
+    lut_id = uuid.uuid4().hex[:12]
+    lut_dir = UPLOADS_DIR / "luts" / lut_id
+    lut_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = lut_dir / filename
+    with dest_path.open("wb") as out_f:
+        while chunk := await file.read(256 * 1024):
+            out_f.write(chunk)
+    return {"lut_id": lut_id, "filename": filename}
+
+
+@app.get("/api/projects/{project_id}/waveform")
+def get_project_waveform(project_id: str, bins: int = 500) -> dict[str, Any]:
+    """Extract and cache normalized waveform envelope peaks for timeline visualization."""
+    proj = _PROJECTS.get(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Проект не найден")
+    cached = proj.get("waveform")
+    if cached and len(cached) == bins:
+        return {"peaks": cached, "duration": proj["duration"]}
+    peaks = extract_waveform_peaks(proj["video_path"], float(proj["duration"]), num_bins=bins)
+    proj["waveform"] = peaks
+    return {"peaks": peaks, "duration": proj["duration"]}
+
+
+@app.post("/api/analyze-hook")
+def analyze_hook_endpoint(req: HookAnalyzeRequest) -> dict[str, Any]:
+    """Run deep offline Hook & Retention analysis for the selected clip interval."""
+    proj = _PROJECTS.get(req.project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Проект не найден")
+    return analyze_clip_hook_and_retention(
+        proj["video_path"],
+        clip_start=req.clip_start,
+        clip_end=req.clip_end,
+        words=req.words,
+        banner_text=req.banner_text,
+    )
+
+
+@app.get("/api/sfx")
+def list_sfx_catalog() -> dict[str, Any]:
+    """Return available offline viral SFX items."""
+    return {
+        "items": [
+            {"id": key, "label": label, "preview_url": f"/api/sfx/{key}"}
+            for key, label in SFX_CATALOG.items()
+        ]
+    }
+
+
+@app.get("/api/sfx/{name}")
+def get_sfx_audio(name: str) -> FileResponse:
+    """Serve synthesized offline SFX WAV for browser preview."""
+    try:
+        wav_path = ensure_sfx_file(name)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(str(wav_path), media_type="audio/wav", filename=f"{name}.wav")
+
+
+@app.get("/api/music/{music_id}/beats")
+def get_music_beats(music_id: str) -> dict[str, Any]:
+    """Detect beat timestamps in an uploaded background music track."""
+    music_dir = UPLOADS_DIR / "music" / music_id
+    if not music_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Музыкальный трек не найден")
+    files = [p for p in music_dir.iterdir() if p.is_file()]
+    if not files:
+        raise HTTPException(status_code=404, detail="Музыкальный файл отсутствует")
+    beats = detect_music_beats(str(files[0]))
+    return {"music_id": music_id, "beats": beats}
 
 
 @app.post("/api/analyze")

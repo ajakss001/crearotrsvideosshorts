@@ -1,8 +1,25 @@
-/** Subtitle grouping, interactive word editor, and live 9:16 preview overlay. */
+/** Subtitle grouping, viral presets, 1-to-1 coordinate positioning, and interactive word editor. */
+
+const EMOJI_MAP = {
+  fire: '🔥', огонь: '🔥', жесть: '🔥', top: '🔥', топ: '🔥',
+  money: '💰', cash: '💸', деньги: '💰', прибыль: '💰', dollar: '💵',
+  ai: '🤖', ии: '🤖', нейро: '🤖', game: '🎮', игр: '🎮', gaming: '🎮',
+  win: '🏆', побед: '🏆', fast: '⚡', быстр: '⚡', шок: '😱',
+  crazy: '🤯', insane: '🤯', rocket: '🚀', прорыв: '🚀',
+  секрет: '🤫', secret: '🤫', warning: '⚠️', ошибк: '❌', mistake: '❌',
+};
+
+function maybeAddEmoji(word) {
+  const low = word.toLowerCase().replace(/[^a-zA-Zа-яА-ЯёЁ0-9]/g, '');
+  for (const [key, emoji] of Object.entries(EMOJI_MAP)) {
+    if (low.includes(key) && !word.includes(emoji)) return `${word} ${emoji}`;
+  }
+  return word;
+}
 
 export function groupWords(words, maxWords = 3) {
   if (!words || !words.length) return [];
-  const limit = Math.max(1, Math.min(6, Number(maxWords) || 3));
+  const limit = Math.max(1, Math.min(8, Number(maxWords) || 3));
   const groups = [];
   let current = [];
 
@@ -18,7 +35,7 @@ export function groupWords(words, maxWords = 3) {
         current.length >= limit ||
         gap > 0.45 ||
         endsSentence ||
-        (current.length >= 2 && charLen > 24)
+        (current.length >= 2 && charLen > 28)
       ) {
         groups.push(current);
         current = [];
@@ -31,25 +48,24 @@ export function groupWords(words, maxWords = 3) {
 }
 
 export function renderLiveSubtitles(overlayEl, previewEl, words, currentTime, style) {
-  if (!overlayEl || !previewEl) return;
+  if (!overlayEl || !previewEl) return -1;
 
-  overlayEl.classList.remove('pos-bottom', 'pos-center', 'pos-top');
-  overlayEl.classList.add(`pos-${style.position || 'bottom'}`);
-
+  const presetYMap = { top: 0.16, center: 0.5, bottom: 0.82, custom: style.y_pct ?? 0.82 };
+  const previewW = previewEl.clientWidth || 360;
   const previewH = previewEl.clientHeight || 640;
-  const scaledPx = Math.max(12, Math.round((style.font_size / 1920) * previewH));
-  overlayEl.style.fontFamily = `"${style.font_name}", "Arial Black", sans-serif`;
-  overlayEl.style.fontSize = `${scaledPx}px`;
 
   const groups = groupWords(words, style.words_per_group);
   let activeGroup = null;
+  let activeGroupIndex = -1;
   let activeIndex = -1;
 
-  for (const grp of groups) {
+  for (let gIdx = 0; gIdx < groups.length; gIdx++) {
+    const grp = groups[gIdx];
     const gStart = grp[0].start;
     const gEnd = grp[grp.length - 1].end + 0.12;
     if (currentTime >= gStart && currentTime <= gEnd) {
       activeGroup = grp;
+      activeGroupIndex = gIdx;
       for (let i = 0; i < grp.length; i++) {
         const wStart = grp[i].start;
         const nextStart = i + 1 < grp.length ? grp[i + 1].start : grp[i].end + 0.12;
@@ -63,24 +79,64 @@ export function renderLiveSubtitles(overlayEl, previewEl, words, currentTime, st
     }
   }
 
+  overlayEl.dataset.groupIndex = String(activeGroupIndex);
+
   if (!activeGroup) {
     overlayEl.innerHTML = '';
-    return;
+    overlayEl.classList.add('hidden');
+    return -1;
   }
 
-  overlayEl.innerHTML = activeGroup
+  overlayEl.classList.remove('hidden');
+  const ov = (style.segment_overrides || []).find((o) => o.group_index === activeGroupIndex);
+  const xPct = ov ? ov.x_pct : (style.x_pct ?? 0.5);
+  const yPct = ov ? ov.y_pct : (style.position === 'custom' ? (style.y_pct ?? 0.82) : (presetYMap[style.position] ?? 0.82));
+  const rot = ov ? ov.rotation : (style.rotation ?? 0);
+  let baseFont = ov && ov.font_size ? ov.font_size : (style.font_size || 68);
+
+  const boxWidthPct = style.box_width_pct ?? 0.86;
+  const boxPx1080 = Math.max(320, 1080 * boxWidthPct);
+  const phraseLen = activeGroup.reduce((s, item) => s + item.word.trim().length + 1, 0);
+  if (style.auto_fit && phraseLen > 0) {
+    const estW = phraseLen * baseFont * 0.56;
+    if (estW > boxPx1080 * 1.9) {
+      baseFont = Math.max(22, Math.round(baseFont * (boxPx1080 * 1.85 / estW)));
+    }
+  }
+
+  const vp = style.viral_preset || 'default';
+  const fontFamily = vp === 'mrbeast' ? 'Impact' : (vp === 'hormozi' ? 'Montserrat ExtraBold' : style.font_name);
+  const scaledPx = Math.max(11, Math.round((baseFont / 1920) * previewH));
+
+  overlayEl.className = `subtitle-overlay draggable-overlay preset-${vp}`;
+  overlayEl.style.left = `${(xPct * 100).toFixed(2)}%`;
+  overlayEl.style.top = `${(yPct * 100).toFixed(2)}%`;
+  overlayEl.style.width = `${(boxWidthPct * 100).toFixed(1)}%`;
+  overlayEl.style.transform = `translate(-50%, -50%) rotate(${rot}deg)`;
+  overlayEl.style.fontFamily = `"${fontFamily}", "Arial Black", sans-serif`;
+  overlayEl.style.fontSize = `${scaledPx}px`;
+  overlayEl.style.maxWidth = `${previewW * 0.96}px`;
+
+  const forceUpper = vp === 'hormozi' || vp === 'mrbeast';
+  const wordsHtml = activeGroup
     .map((w, idx) => {
+      let text = w.word.trim();
+      if (forceUpper) text = text.toUpperCase();
+      if (style.auto_emoji) text = maybeAddEmoji(text);
       const isActive = idx === activeIndex;
       const cls = isActive
-        ? `sub-word active color-${style.highlight_color} ${style.pop_animation ? 'pop' : ''}`
+        ? `sub-word active color-${style.highlight_color} ${style.pop_animation || vp === 'pop_bounce' ? 'pop' : ''}`
         : 'sub-word';
-      const safe = w.word
+      const safe = text
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
       return `<span class="${cls}">${safe}</span>`;
     })
     .join(' ');
+
+  overlayEl.innerHTML = `${wordsHtml}<span class="overlay-resize-handle" data-resize-target="subtitle" title="Потяните для масштаба"></span>`;
+  return activeGroupIndex;
 }
 
 function fmtTimestamp(sec) {

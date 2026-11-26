@@ -11,7 +11,8 @@ from typing import Callable, Optional
 from urllib.parse import quote
 
 from .config import OUTPUT_DIR, UPLOADS_DIR, WORK_DIR, find_ffmpeg, find_ffprobe
-from .models import ClipItem, EditEffectsSettings, RenderRequest
+from .models import ClipItem, EditEffectsSettings, LumetriSettings, RenderRequest
+from .sfx import ensure_sfx_file
 from .silence import compute_kept_segments, detect_silences, remap_words_for_segments
 from .subtitles import generate_ass_subtitles, generate_banner_ass
 from .tracker import compute_autotrack_crop_x
@@ -86,6 +87,17 @@ def _resolve_music_path(music_id: Optional[str]) -> Optional[Path]:
     return files[0] if files else None
 
 
+def _resolve_lut_path(lut_id: Optional[str]) -> Optional[Path]:
+    """Locate uploaded .cube LUT file by lut_id."""
+    if not lut_id:
+        return None
+    lut_dir = UPLOADS_DIR / "luts" / lut_id
+    if not lut_dir.is_dir():
+        return None
+    files = [p for p in lut_dir.iterdir() if p.is_file()]
+    return files[0] if files else None
+
+
 def _build_color_grade_filter(preset: str) -> str:
     """Return Lumetri-style FFmpeg color grading filter chain for the chosen preset."""
     if preset == "gaming_punch":
@@ -120,11 +132,105 @@ def _build_capcut_filter(name: str) -> Optional[str]:
     return None
 
 
-def _build_premiere_filters(effects: EditEffectsSettings, out_duration: float) -> list[str]:
+def _build_lumetri_filters(lumetri: LumetriSettings, clip_work_dir: Path) -> list[str]:
+    """Build Premiere Pro Lumetri color grading, sharpness, vignette, and optional .cube LUT."""
+    presets = {
+        "none": (0.0, 1.0, 1.0, 0.0, 0.0, 0.0),
+        "crisp_clean": (0.02, 1.06, 1.08, 0.0, 0.25, 0.0),
+        "moody_dark": (-0.03, 1.14, 0.90, -0.04, 0.15, 0.16),
+        "teal_orange": (0.0, 1.08, 1.14, 0.05, 0.15, 0.08),
+        "warm_film": (0.02, 1.05, 1.12, 0.08, 0.10, 0.05),
+    }
+    p_exp, p_con, p_sat, p_temp, p_sharp, p_vig = presets.get(lumetri.preset, presets["none"])
+    exp = max(-0.35, min(0.35, p_exp + float(lumetri.exposure)))
+    con = max(0.65, min(1.55, p_con * float(lumetri.contrast)))
+    sat = max(0.0, min(2.0, p_sat * float(lumetri.saturation)))
+    temp = max(-0.25, min(0.25, p_temp + float(lumetri.temperature)))
+    sharp = max(0.0, min(1.0, max(p_sharp, float(lumetri.sharpness))))
+    vig = max(0.0, min(0.5, max(p_vig, float(lumetri.vignette_strength))))
+
+    filters: list[str] = []
+    if abs(exp) > 0.005 or abs(con - 1.0) > 0.01 or abs(sat - 1.0) > 0.01:
+        filters.append(f"eq=brightness={exp:.3f}:contrast={con:.3f}:saturation={sat:.3f}")
+    if abs(temp) > 0.005:
+        filters.append(f"colorbalance=rs={temp:.3f}:bs={-temp:.3f}:rh={temp * 0.7:.3f}:bh={-temp * 0.7:.3f}")
+    if sharp > 0.02:
+        filters.append(f"cas=strength={sharp:.2f}")
+    if vig > 0.02:
+        angle = 0.12 + vig * 0.5
+        filters.append(f"vignette={angle:.3f}")
+
+    lut_path = _resolve_lut_path(lumetri.lut_id)
+    if lut_path is not None:
+        local_lut = clip_work_dir / "lut.cube"
+        shutil.copy2(lut_path, local_lut)
+        filters.append("lut3d=file=lut.cube")
+
+    return filters
+
+
+def _build_hook_vfx_filters(hook_vfx: str) -> list[str]:
+    """Build After Effects opening hook VFX filters (first 0.3-0.6s)."""
+    if hook_vfx == "camera_shake":
+        return [
+            "scale=1150:2044:flags=bicubic",
+            "crop=1080:1920:x='(iw-1080)/2+if(lt(t,0.45),18*sin(t*55),0)':y='(ih-1920)/2+if(lt(t,0.45),14*cos(t*48),0)'",
+        ]
+    if hook_vfx == "white_flash":
+        return ["fade=t=in:st=0:d=0.22:color=white"]
+    if hook_vfx == "glitch_rgb":
+        return ["chromashift=cbh=6:crh=-6:enable='lt(t,0.55)'"]
+    if hook_vfx == "zoom_blur":
+        return ["boxblur=8:2:enable='lt(t,0.28)'"]
+    return []
+
+
+def _compute_speed_ramp_segments(
+    base_duration: float, ramp_mode: str, base_speed: float
+) -> list[tuple[float, float, float]]:
+    """Return piecewise (start, end, speed) segments if speed_ramp is enabled."""
+    if ramp_mode == "none" or base_duration < 2.0:
+        return []
+    if ramp_mode == "fast_in":
+        cut1 = min(1.5, round(base_duration * 0.35, 3))
+        return [(0.0, cut1, 1.75), (cut1, base_duration, base_speed)]
+    if ramp_mode == "hero_slowmo":
+        c1 = round(base_duration * 0.33, 3)
+        c2 = round(base_duration * 0.68, 3)
+        return [(0.0, c1, base_speed), (c1, c2, 0.6), (c2, base_duration, base_speed)]
+    if ramp_mode == "ramp_out":
+        c1 = round(base_duration * 0.65, 3)
+        return [(0.0, c1, base_speed), (c1, base_duration, 1.75)]
+    return []
+
+
+def _remap_time_for_ramp(t: float, segs: list[tuple[float, float, float]]) -> float:
+    out_t = 0.0
+    for s, e, spd in segs:
+        if t <= s:
+            break
+        if t >= e:
+            out_t += (e - s) / spd
+        else:
+            out_t += (t - s) / spd
+            break
+    return round(out_t, 3)
+
+
+def _build_premiere_filters(
+    effects: EditEffectsSettings,
+    out_duration: float,
+    clip_work_dir: Path,
+) -> list[str]:
     """Build Premiere Pro / After Effects / CapCut style post-processing video filters."""
     filters: list[str] = []
     if effects.preset != "clean":
-        if effects.motion_zoom:
+        if effects.smart_zoom:
+            filters.append(
+                "scale=w='trunc(iw*(1+0.11*pow(sin(PI*mod(t,4.0)/4.0),2))/2)*2':h=-2:eval=frame,"
+                "crop=1080:1920:(iw-1080)/2:(ih-1920)/2"
+            )
+        elif effects.motion_zoom:
             dur_expr = f"{max(1.0, out_duration):.3f}"
             filters.append(
                 f"scale=w='trunc(iw*(1+0.055*min(1,t/{dur_expr}))/2)*2':h=-2:eval=frame,"
@@ -132,13 +238,18 @@ def _build_premiere_filters(effects: EditEffectsSettings, out_duration: float) -
             )
         if effects.color_grade:
             filters.append(_build_color_grade_filter(effects.preset))
-        if effects.sharpen:
+        if effects.sharpen and effects.lumetri.sharpness <= 0.02:
             filters.append("cas=strength=0.35")
-        if effects.vignette:
+        if effects.vignette and effects.lumetri.vignette_strength <= 0.02:
             filters.append("vignette=PI/10")
-        if effects.fade_transitions and out_duration >= 0.7:
-            fade_out_st = max(0.25, out_duration - 0.24)
-            filters.append(f"fade=t=in:st=0:d=0.22,fade=t=out:st={fade_out_st:.3f}:d=0.24")
+
+    filters.extend(_build_lumetri_filters(effects.lumetri, clip_work_dir))
+
+    if effects.preset != "clean" and effects.fade_transitions and out_duration >= 0.7 and effects.hook_vfx != "white_flash":
+        fade_out_st = max(0.25, out_duration - 0.24)
+        filters.append(f"fade=t=in:st=0:d=0.22,fade=t=out:st={fade_out_st:.3f}:d=0.24")
+
+    filters.extend(_build_hook_vfx_filters(effects.hook_vfx))
 
     capcut_f = _build_capcut_filter(effects.capcut_filter)
     if capcut_f:
@@ -194,7 +305,19 @@ def render_clip(
         out_duration = clip_dur
 
     speed = float(req.effects.speed or 1.0)
-    if abs(speed - 1.0) > 0.01:
+    ramp_segs = _compute_speed_ramp_segments(out_duration, req.effects.speed_ramp, speed)
+    if ramp_segs:
+        clip_words = [
+            w.model_copy(
+                update={
+                    "start": _remap_time_for_ramp(w.start, ramp_segs),
+                    "end": _remap_time_for_ramp(w.end, ramp_segs),
+                }
+            )
+            for w in clip_words
+        ]
+        out_duration = sum((e - s) / spd for s, e, spd in ramp_segs)
+    elif abs(speed - 1.0) > 0.01:
         clip_words = [
             w.model_copy(
                 update={
@@ -222,6 +345,12 @@ def render_clip(
             req.effects.banner_style,
             out_duration,
             banner_path,
+            x_pct=req.effects.banner_x_pct,
+            y_pct=req.effects.banner_y_pct,
+            width_pct=req.effects.banner_width_pct,
+            font_size=req.effects.banner_font_size,
+            rotation=req.effects.banner_rotation,
+            auto_fit=req.effects.banner_auto_fit,
         )
 
     # 3. Compute framing filter expression
@@ -253,8 +382,16 @@ def render_clip(
     if kept_segments is not None and len(kept_segments) > 1:
         seg_inputs: list[str] = []
         for k, (ks, ke) in enumerate(kept_segments):
+            seg_dur = max(0.02, ke - ks)
             filter_parts.append(f"[0:v]trim=start={ks:.3f}:end={ke:.3f},setpts=PTS-STARTPTS[vseg{k}]")
-            filter_parts.append(f"[0:a]atrim=start={ks:.3f}:end={ke:.3f},asetpts=PTS-STARTPTS[aseg{k}]")
+            if seg_dur > 0.05:
+                fo_st = max(0.01, seg_dur - 0.015)
+                filter_parts.append(
+                    f"[0:a]atrim=start={ks:.3f}:end={ke:.3f},asetpts=PTS-STARTPTS,"
+                    f"afade=t=in:st=0:d=0.015,afade=t=out:st={fo_st:.3f}:d=0.015[aseg{k}]"
+                )
+            else:
+                filter_parts.append(f"[0:a]atrim=start={ks:.3f}:end={ke:.3f},asetpts=PTS-STARTPTS[aseg{k}]")
             seg_inputs.append(f"[vseg{k}][aseg{k}]")
         filter_parts.append(
             f"{''.join(seg_inputs)}concat=n={len(kept_segments)}:v=1:a=1[vbase][abase]"
@@ -314,22 +451,36 @@ def render_clip(
         y_expr = f"(ih-1920)*{y_ratio:.4f}" if mode in ("center", "zoom_pan") else "(ih-1920)/2"
         filter_parts.append(f"{scale_chain},crop=1080:1920:x='{crop_x_expr}':y='{y_expr}'[vframed]")
 
-    # Speed, Mirror, FPS, Premiere/CapCut filters, Banner & ASS Subtitles
+    # Speed Ramp / Mirror / Constant Speed / FPS / Premiere+AE+Lumetri+CapCut / Banner & ASS Subtitles
+    v_cur = "[vframed]"
+    if ramp_segs:
+        n_r = len(ramp_segs)
+        splits = "".join(f"[vr_in{i}]" for i in range(n_r))
+        filter_parts.append(f"{v_cur}split={n_r}{splits}")
+        r_outs = []
+        for i, (rs, re_, rspd) in enumerate(ramp_segs):
+            filter_parts.append(
+                f"[vr_in{i}]trim=start={rs:.3f}:end={re_:.3f},setpts=(PTS-STARTPTS)/{rspd:.4f}[vr_out{i}]"
+            )
+            r_outs.append(f"[vr_out{i}]")
+        filter_parts.append(f"{''.join(r_outs)}concat=n={n_r}:v=1:a=0[vramped]")
+        v_cur = "[vramped]"
+
     post_filters: list[str] = []
     if req.crop.mirror:
         post_filters.append("hflip")
-    if abs(speed - 1.0) > 0.01:
+    if not ramp_segs and abs(speed - 1.0) > 0.01:
         post_filters.append(f"setpts=PTS/{speed:.4f}")
     post_filters.append(f"fps={req.crop.fps}")
-    post_filters.extend(_build_premiere_filters(req.effects, out_duration))
+    post_filters.extend(_build_premiere_filters(req.effects, out_duration, clip_work_dir))
     if has_subs:
         post_filters.append("ass=subs.ass")
     if has_banner:
         post_filters.append("ass=banner.ass")
     post_filters.append("format=yuv420p")
-    filter_parts.append(f"[vframed]{','.join(post_filters)}[vout]")
+    filter_parts.append(f"{v_cur}{','.join(post_filters)}[vout]")
 
-    # Audio mixer chain (CapCut Voice Volume, Denoise, Essential Sound, Loudnorm, Ducking, Music Fade)
+    # Audio mixer chain (CapCut Voice Volume, Speed/Ramp, Denoise, Essential Sound + DeEsser, -14 LUFS, Ducking, SFX)
     music_path = _resolve_music_path(req.audio.music_id)
     voice_vol = float(req.audio.voice_volume)
     voice_muted = (not has_audio) or (voice_vol <= 0.005)
@@ -343,7 +494,19 @@ def render_clip(
             filter_parts.append(f"{voice_out}asetpts=N/SR/TB[aclean]")
             voice_out = "[aclean]"
 
-        if abs(speed - 1.0) > 0.01:
+        if ramp_segs:
+            n_r = len(ramp_segs)
+            asplits = "".join(f"[ar_in{i}]" for i in range(n_r))
+            filter_parts.append(f"{voice_out}asplit={n_r}{asplits}")
+            ar_outs = []
+            for i, (rs, re_, rspd) in enumerate(ramp_segs):
+                filter_parts.append(
+                    f"[ar_in{i}]atrim=start={rs:.3f}:end={re_:.3f},asetpts=PTS-STARTPTS,atempo={rspd:.4f}[ar_out{i}]"
+                )
+                ar_outs.append(f"[ar_out{i}]")
+            filter_parts.append(f"{''.join(ar_outs)}concat=n={n_r}:v=0:a=1[aramped]")
+            voice_out = "[aramped]"
+        elif abs(speed - 1.0) > 0.01:
             filter_parts.append(f"{voice_out}atempo={speed:.4f}[aspeed]")
             voice_out = "[aspeed]"
 
@@ -353,7 +516,9 @@ def render_clip(
 
         if req.effects.preset != "clean" and req.effects.voice_enhance:
             filter_parts.append(
-                f"{voice_out}highpass=f=80,acompressor=threshold=-18dB:ratio=2.8:attack=12:release=120:makeup=2[aenh]"
+                f"{voice_out}highpass=f=80,"
+                "acompressor=threshold=-18dB:ratio=2.8:attack=12:release=120:makeup=2,"
+                "equalizer=f=6500:t=q:w=2:g=-3[aenh]"
             )
             voice_out = "[aenh]"
 
@@ -362,7 +527,7 @@ def render_clip(
             voice_out = "[avol]"
 
         if req.audio.loudnorm:
-            filter_parts.append(f"{voice_out}loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,asetpts=N/SR/TB[avoice]")
+            filter_parts.append(f"{voice_out}loudnorm=I=-14:TP=-1.0:LRA=11,aresample=48000,asetpts=N/SR/TB[avoice]")
             voice_out = "[avoice]"
 
         if req.effects.preset != "clean" and req.effects.fade_transitions and out_duration >= 0.7:
@@ -372,26 +537,61 @@ def render_clip(
             )
             voice_out = "[afaded]"
 
+    next_input_idx = 1
     if music_path is not None:
+        music_idx = next_input_idx
+        next_input_idx += 1
         m_filters = [f"volume={req.audio.music_volume:.3f}"]
         if req.audio.music_fade and out_duration >= 1.0:
             mf_out = max(0.3, out_duration - 0.45)
             m_filters.append(f"afade=t=in:st=0:d=0.35,afade=t=out:st={mf_out:.3f}:d=0.45")
-        filter_parts.append(f"[1:a]{','.join(m_filters)}[amusic]")
+        filter_parts.append(f"[{music_idx}:a]{','.join(m_filters)}[amusic]")
 
         if req.audio.ducking and not voice_muted:
             filter_parts.append(
                 f"{voice_out}asplit=2[av_main][av_sc];"
                 "[amusic][av_sc]sidechaincompress=threshold=0.04:ratio=4:attack=25:release=250[aducked];"
-                "[av_main][aducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+                "[av_main][aducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[amainbus]"
             )
         else:
             filter_parts.append(
-                f"{voice_out}[amusic]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+                f"{voice_out}[amusic]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[amainbus]"
             )
+        main_bus = "[amainbus]"
     else:
-        if voice_out != "[aout]":
-            filter_parts.append(f"{voice_out}acopy[aout]")
+        main_bus = voice_out
+
+    # Mix viral SFX markers placed within [clip_start, clip_end]
+    active_sfx_inputs: list[tuple[Path, float, float]] = []
+    for marker in req.effects.sfx_markers:
+        if clip_start - 0.05 <= marker.time <= clip_end + 0.05:
+            rel_t = max(0.0, marker.time - clip_start)
+            if ramp_segs:
+                rel_t = _remap_time_for_ramp(rel_t, ramp_segs)
+            elif abs(speed - 1.0) > 0.01:
+                rel_t = rel_t / speed
+            try:
+                sfx_wav = ensure_sfx_file(marker.name)
+                active_sfx_inputs.append((sfx_wav, min(out_duration, rel_t), float(marker.volume)))
+            except ValueError:
+                pass
+
+    if active_sfx_inputs:
+        mix_labels = [main_bus]
+        for k, (_, rel_t, s_vol) in enumerate(active_sfx_inputs):
+            sfx_idx = next_input_idx
+            next_input_idx += 1
+            delay_ms = max(0, int(round(rel_t * 1000)))
+            filter_parts.append(
+                f"[{sfx_idx}:a]aresample=48000,adelay={delay_ms}:all=1,volume={s_vol:.2f}[asfx{k}]"
+            )
+            mix_labels.append(f"[asfx{k}]")
+        filter_parts.append(
+            f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=0:normalize=0[aout]"
+        )
+    else:
+        if main_bus != "[aout]":
+            filter_parts.append(f"{main_bus}acopy[aout]")
 
     filter_graph = ";".join(filter_parts)
     (clip_work_dir / "filter.txt").write_text(filter_graph, encoding="utf-8")
@@ -410,6 +610,8 @@ def render_clip(
     ]
     if music_path is not None:
         cmd.extend(["-stream_loop", "-1", "-i", str(music_path.resolve())])
+    for sfx_wav, _, _ in active_sfx_inputs:
+        cmd.extend(["-i", str(sfx_wav.resolve())])
 
     cmd.extend(
         [

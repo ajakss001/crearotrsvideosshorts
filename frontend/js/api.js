@@ -51,6 +51,37 @@ export async function uploadMusic(file) {
   return _parseJson(res, 'Ошибка загрузки аудио');
 }
 
+export async function uploadLut(file) {
+  const fd = new FormData();
+  fd.append('file', file);
+  const res = await fetch('/api/upload-lut', { method: 'POST', body: fd });
+  return _parseJson(res, 'Ошибка загрузки .cube LUT');
+}
+
+export async function getWaveform(projectId, bins = 500) {
+  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/waveform?bins=${bins}`);
+  return _parseJson(res, 'Ошибка загрузки waveform');
+}
+
+export async function analyzeHook(payload) {
+  const res = await fetch('/api/analyze-hook', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return _parseJson(res, 'Ошибка анализа хука');
+}
+
+export async function getSfxList() {
+  const res = await fetch('/api/sfx');
+  return _parseJson(res, 'Ошибка загрузки списка SFX');
+}
+
+export async function getMusicBeats(musicId) {
+  const res = await fetch(`/api/music/${encodeURIComponent(musicId)}/beats`);
+  return _parseJson(res, 'Ошибка анализа битов музыки');
+}
+
 export async function startAnalyze(payload) {
   const res = await fetch('/api/analyze', {
     method: 'POST',
