@@ -157,17 +157,22 @@ def generate_banner_ass(
     duration: float,
     output_path: Path,
 ) -> Path:
-    """Write a CapCut-style top hook banner .ass file (UTF-8 with BOM)."""
+    """Write a CapCut-style top hook banner .ass file (UTF-8 with BOM) with safe line wrapping."""
+    import textwrap
+
     styles_map = {
-        "white_box": ("&H00111111", "&H00FFFFFF", 3, 18),
-        "yellow_box": ("&H00111111", "&H0000E6FF", 3, 18),
-        "red_box": ("&H00FFFFFF", "&H00382EE6", 3, 18),
-        "clean_text": ("&H00FFFFFF", "&H00000000", 1, 6),
+        "white_box": ("&H00111111", "&H00FFFFFF", "&H00FFFFFF", 3, 14, 0),
+        "yellow_box": ("&H00111111", "&H0000E6FF", "&H0000E6FF", 3, 14, 0),
+        "red_box": ("&H00FFFFFF", "&H00382EE6", "&H00382EE6", 3, 14, 0),
+        "clean_text": ("&H00FFFFFF", "&H00000000", "&H80000000", 1, 6, 3),
     }
-    primary, outline_col, border_style, outline_sz = styles_map.get(
+    primary, outline_col, back_col, border_style, outline_sz, shadow_sz = styles_map.get(
         banner_style, styles_map["white_box"]
     )
-    escaped = _escape_ass_text(text.strip())
+    clean_text = " ".join(text.strip().split())
+    lines = textwrap.wrap(clean_text, width=25) or [clean_text]
+    wrapped_ass = "\\N".join(_escape_ass_text(line) for line in lines)
+    font_sz = 40 if len(clean_text) > 36 else 46
     end_ts = _format_ass_time(max(0.2, duration))
 
     content = (
@@ -176,18 +181,18 @@ def generate_banner_ass(
         "ScriptType: v4.00+\n"
         "PlayResX: 1080\n"
         "PlayResY: 1920\n"
-        "WrapStyle: 2\n"
+        "WrapStyle: 0\n"
         "ScaledBorderAndShadow: yes\n\n"
         "[V4+ Styles]\n"
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
         "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
         "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Banner,Montserrat ExtraBold,54,{primary},&H000000FF,{outline_col},&H60000000,"
-        f"-1,0,0,0,100,100,0,0,{border_style},{outline_sz},2,8,70,70,130,1\n\n"
+        f"Style: Banner,Montserrat ExtraBold,{font_sz},{primary},&H000000FF,{outline_col},{back_col},"
+        f"-1,0,0,0,100,100,0,0,{border_style},{outline_sz},{shadow_sz},8,80,80,140,1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-        f"Dialogue: 1,0:00:00.00,{end_ts},Banner,,0,0,0,,{{\\fad(120,120)}}{escaped}\n"
+        f"Dialogue: 1,0:00:00.00,{end_ts},Banner,,0,0,0,,{{\\fad(120,120)}}{wrapped_ass}\n"
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(content, encoding="utf-8-sig")

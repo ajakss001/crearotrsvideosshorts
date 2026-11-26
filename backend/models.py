@@ -84,7 +84,7 @@ class EditEffectsSettings(BaseModel):
     color_grade: bool = True
     sharpen: bool = True
     motion_zoom: bool = True
-    vignette: bool = True
+    vignette: bool = False
     fade_transitions: bool = True
     voice_enhance: bool = True
     blur_frame_border: bool = True

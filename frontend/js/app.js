@@ -58,7 +58,7 @@ const state = {
     color_grade: true,
     sharpen: true,
     motion_zoom: true,
-    vignette: true,
+    vignette: false,
     fade_transitions: true,
     voice_enhance: true,
     blur_frame_border: true,

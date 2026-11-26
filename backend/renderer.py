@@ -90,18 +90,18 @@ def _build_color_grade_filter(preset: str) -> str:
     """Return Lumetri-style FFmpeg color grading filter chain for the chosen preset."""
     if preset == "gaming_punch":
         return (
-            "eq=contrast=1.13:brightness=0.01:saturation=1.26,"
-            "colorbalance=rs=0.02:gs=0.0:bs=0.03:rh=0.02:bh=0.02"
+            "eq=contrast=1.08:brightness=0.03:gamma=1.08:saturation=1.22,"
+            "colorbalance=rs=0.01:gs=0.0:bs=0.02:rh=0.02:bh=0.02"
         )
     if preset == "cinema":
         return (
-            "eq=contrast=1.11:brightness=-0.01:saturation=1.08,"
-            "colorbalance=rs=-0.03:gs=0.0:bs=0.04:rh=0.04:gh=0.01:bh=-0.03"
+            "eq=contrast=1.08:brightness=0.01:gamma=1.04:saturation=1.08,"
+            "colorbalance=rs=-0.02:gs=0.0:bs=0.03:rh=0.03:gh=0.01:bh=-0.02"
         )
     # Default: pro_reels
     return (
-        "eq=contrast=1.08:brightness=0.01:saturation=1.18,"
-        "colorbalance=rs=0.02:gs=0.0:bs=-0.02:rm=0.02:gm=0.01:bm=-0.01"
+        "eq=contrast=1.05:brightness=0.02:gamma=1.05:saturation=1.16,"
+        "colorbalance=rs=0.01:gs=0.0:bs=-0.01:rm=0.02:gm=0.01:bm=-0.01"
     )
 
 
@@ -135,7 +135,7 @@ def _build_premiere_filters(effects: EditEffectsSettings, out_duration: float) -
         if effects.sharpen:
             filters.append("cas=strength=0.35")
         if effects.vignette:
-            filters.append("vignette=PI/6")
+            filters.append("vignette=PI/10")
         if effects.fade_transitions and out_duration >= 0.7:
             fade_out_st = max(0.25, out_duration - 0.24)
             filters.append(f"fade=t=in:st=0:d=0.22,fade=t=out:st={fade_out_st:.3f}:d=0.24")
