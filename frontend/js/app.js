@@ -747,10 +747,10 @@ function setupStudioControls() {
 
       const outputs = res.outputs || [];
       $('outputsList').innerHTML = outputs
-        .map(
-          (o) =>
-            `<a class="output-link" href="${o.download_url}" download>⬇ ${o.filename} (${o.duration}s)</a>`
-        )
+        .map((o) => {
+          const href = o.download_url || `/api/download/${encodeURIComponent(o.filename)}`;
+          return `<a class="output-link" href="${href}" download="${o.filename}">⬇ ${o.filename} (${o.duration}s)</a>`;
+        })
         .join('');
       $('outputsArea').classList.remove('hidden');
     } catch (err) {
@@ -770,8 +770,19 @@ function setupStudioControls() {
     $('btnStartAnalyze').disabled = !state.project;
   });
 
-  $('btnOpenOutputTop').addEventListener('click', openOutputFolder);
-  $('btnOpenOutputBottom').addEventListener('click', openOutputFolder);
+  const handleOpenFolder = async () => {
+    try {
+      const res = await openOutputFolder();
+      if (res?.path) {
+        $('renderProgressBox').classList.remove('hidden');
+        $('renderProgressMsg').textContent = `📁 Папка с видео: ${res.path}`;
+      }
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+  $('btnOpenOutputTop').addEventListener('click', handleOpenFolder);
+  $('btnOpenOutputBottom').addEventListener('click', handleOpenFolder);
 
   const swLead = $('switchToLeadRadar');
   if (swLead) {

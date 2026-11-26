@@ -11,6 +11,7 @@ import threading
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
@@ -540,7 +541,7 @@ def list_outputs() -> dict[str, Any]:
             {
                 "filename": p.name,
                 "size_mb": round(stat.st_size / (1024 * 1024), 2),
-                "download_url": f"/api/download/{p.name}",
+                "download_url": f"/api/download/{quote(p.name)}",
             }
         )
     return {"output_dir": str(OUTPUT_DIR), "files": items}
@@ -559,7 +560,12 @@ def download_output(filename: str) -> FileResponse:
 @app.post("/api/open-output")
 def open_output_folder() -> dict[str, str]:
     """Open the output/ folder in Windows Explorer."""
+    import subprocess
+
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":
-        os.startfile(str(OUTPUT_DIR))
-    return {"status": "opened", "path": str(OUTPUT_DIR)}
+        try:
+            subprocess.Popen(["explorer.exe", str(OUTPUT_DIR.resolve())])
+        except Exception:
+            os.startfile(str(OUTPUT_DIR))
+    return {"status": "opened", "path": str(OUTPUT_DIR.resolve())}

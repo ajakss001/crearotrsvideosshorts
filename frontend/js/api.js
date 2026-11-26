@@ -85,7 +85,8 @@ export async function startRender(payload) {
 }
 
 export async function openOutputFolder() {
-  await fetch('/api/open-output', { method: 'POST' });
+  const res = await fetch('/api/open-output', { method: 'POST' });
+  return _parseJson(res, 'Не удалось открыть папку output');
 }
 
 export function subscribeJobEvents(jobId, onProgress) {

@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import quote
 
 from .config import OUTPUT_DIR, UPLOADS_DIR, WORK_DIR, find_ffmpeg, find_ffprobe
 from .models import ClipItem, EditEffectsSettings, RenderRequest
@@ -69,8 +70,8 @@ def probe_video(video_path: str) -> dict:
 
 
 def _sanitize_filename(name: str) -> str:
-    """Keep Cyrillic/Latin letters, digits, spaces, dashes, underscores cleanly for Windows."""
-    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+    """Keep Cyrillic/Latin letters, digits, spaces, dashes, underscores cleanly for Windows & URLs."""
+    cleaned = re.sub(r'[<>:"/\\|?*#%&+\x00-\x1f]', "_", name).strip(" .")
     return cleaned or "clip"
 
 
@@ -480,7 +481,7 @@ def render_clip(
         "clip_id": clip.id,
         "title": clip.title,
         "filename": out_filename,
-        "download_url": f"/api/download/{out_filename}",
+        "download_url": f"/api/download/{quote(out_filename)}",
         "duration": round(out_duration, 2),
         "ass_path": str(ass_path) if has_subs else None,
     }
