@@ -27,7 +27,7 @@ from .config import (
     find_ffprobe,
 )
 from .highlights import find_highlights
-from .models import AnalyzeRequest, RenderRequest, TranscribeRequest
+from .models import AnalyzeRequest, LocalPathRequest, RenderRequest, TranscribeRequest
 from .renderer import probe_video, render_clip
 from .transcriber import is_cuda_available, transcribe_video
 
@@ -134,9 +134,22 @@ async def upload_video(file: UploadFile = File(...)) -> dict[str, Any]:
     proj_dir.mkdir(parents=True, exist_ok=True)
     dest_path = proj_dir / filename
 
-    with dest_path.open("wb") as out_f:
-        while chunk := await file.read(1024 * 1024):
-            out_f.write(chunk)
+    try:
+        with dest_path.open("wb") as out_f:
+            while chunk := await file.read(1024 * 1024):
+                out_f.write(chunk)
+    except OSError as exc:
+        shutil.rmtree(proj_dir, ignore_errors=True)
+        free_gb = round(shutil.disk_usage(UPLOADS_DIR).free / (1024 ** 3), 2)
+        if getattr(exc, "errno", None) == 28:
+            raise HTTPException(
+                status_code=507,
+                detail=(
+                    f"Недостаточно места на диске (свободно {free_gb} ГБ). "
+                    "Для больших видео используйте кнопку «Открыть с ПК без копирования»."
+                ),
+            ) from exc
+        raise HTTPException(status_code=500, detail=f"Ошибка записи файла: {exc}") from exc
 
     try:
         meta = probe_video(str(dest_path))
@@ -153,6 +166,68 @@ async def upload_video(file: UploadFile = File(...)) -> dict[str, Any]:
     }
     _PROJECTS[project_id] = project
     return project
+
+
+def _register_local_video(file_path: Path) -> dict[str, Any]:
+    """Register an existing local video file into _PROJECTS without copying."""
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail=f"Файл не найден: {file_path}")
+    ext = file_path.suffix.lower()
+    if ext not in ALLOWED_VIDEO_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Неподдерживаемый формат '{ext}'. Разрешены: {', '.join(sorted(ALLOWED_VIDEO_EXTENSIONS))}",
+        )
+    try:
+        meta = probe_video(str(file_path))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Ошибка чтения видео: {exc}") from exc
+
+    project_id = uuid.uuid4().hex[:12]
+    project = {
+        "project_id": project_id,
+        "filename": file_path.name,
+        "video_path": str(file_path),
+        "media_url": f"/api/media/{project_id}",
+        **meta,
+    }
+    _PROJECTS[project_id] = project
+    return project
+
+
+@app.post("/api/open-local")
+def open_local_video(req: LocalPathRequest) -> dict[str, Any]:
+    """Open an existing video file by local disk path without copying."""
+    raw = req.path.strip().strip('"').strip("'")
+    if not raw:
+        raise HTTPException(status_code=400, detail="Укажите путь к видеофайлу")
+    return _register_local_video(Path(raw))
+
+
+@app.post("/api/pick-local")
+def pick_local_video() -> dict[str, Any]:
+    """Open native Windows file picker dialog and load selected video without copying."""
+    import subprocess
+
+    ps_script = (
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "$f = New-Object System.Windows.Forms.Form; $f.TopMost = $true; "
+        "$d = New-Object System.Windows.Forms.OpenFileDialog; "
+        "$d.Filter = 'Video Files|*.mp4;*.mov;*.mkv;*.webm|All Files|*.*'; "
+        "$d.Title = 'Выберите видео для ShortCut Studio (без копирования)'; "
+        "if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }"
+    )
+    proc = subprocess.run(
+        ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    selected = (proc.stdout or "").strip()
+    if not selected:
+        raise HTTPException(status_code=400, detail="Файл не выбран")
+    return _register_local_video(Path(selected))
 
 
 @app.get("/api/media/{project_id}")

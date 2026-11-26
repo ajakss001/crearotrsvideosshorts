@@ -105,6 +105,12 @@ class AnalyzeRequest(BaseModel):
     llm: LLMSettings = Field(default_factory=LLMSettings)
 
 
+class LocalPathRequest(BaseModel):
+    """Request payload to open an existing local video file without copying it."""
+
+    path: str
+
+
 class TranscribeRequest(BaseModel):
     """Request payload for running Whisper transcription separately inside Studio."""
 

@@ -1101,3 +1101,17 @@ input[type="range"] {
   align-items: center;
   justify-content: center;
 }
+
+.local-open-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+}
+
+.local-open-bar input[type="text"] {
+  flex: 1 1 240px;
+  min-width: 180px;
+}

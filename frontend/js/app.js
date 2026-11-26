@@ -2,7 +2,9 @@
 
 import {
   getHealth,
+  openLocalVideo,
   openOutputFolder,
+  pickLocalVideo,
   startAnalyze,
   startRender,
   startTranscribe,
@@ -150,6 +152,15 @@ function syncInspectorFromState() {
 
 /* ---------- Screen 1: Upload & Analyze ---------- */
 
+function setLoadedProject(proj) {
+  state.project = proj;
+  $('dropTitle').textContent = `✅ ${proj.filename}`;
+  $('dropSub').textContent = `${proj.width}×${proj.height} • ${proj.fps} FPS • ${proj.duration.toFixed(1)} сек`;
+  $('btnStartAnalyze').disabled = false;
+  $('projectBadge').textContent = proj.filename;
+  $('projectBadge').classList.remove('hidden');
+}
+
 async function handleSelectedFile(file) {
   if (!file) return;
   $('dropTitle').textContent = `Загрузка: ${file.name}...`;
@@ -158,12 +169,7 @@ async function handleSelectedFile(file) {
 
   try {
     const proj = await uploadVideo(file);
-    state.project = proj;
-    $('dropTitle').textContent = `✅ ${proj.filename}`;
-    $('dropSub').textContent = `${proj.width}×${proj.height} • ${proj.fps} FPS • ${proj.duration.toFixed(1)} сек`;
-    $('btnStartAnalyze').disabled = false;
-    $('projectBadge').textContent = proj.filename;
-    $('projectBadge').classList.remove('hidden');
+    setLoadedProject(proj);
   } catch (err) {
     $('dropTitle').textContent = 'Ошибка загрузки файла';
     $('dropSub').textContent = err.message;
@@ -188,6 +194,38 @@ function setupUploadScreen() {
     e.preventDefault();
     dz.classList.remove('drag-over');
     if (e.dataTransfer.files[0]) handleSelectedFile(e.dataTransfer.files[0]);
+  });
+
+  $('btnPickLocal').addEventListener('click', async () => {
+    $('btnPickLocal').disabled = true;
+    $('dropTitle').textContent = 'Открытие окна выбора файла...';
+    $('dropSub').textContent = 'Выберите видео в окне Windows (копирование не требуется)';
+    try {
+      const proj = await pickLocalVideo();
+      setLoadedProject(proj);
+    } catch (err) {
+      $('dropTitle').textContent = 'Файл не открыт';
+      $('dropSub').textContent = err.message;
+    } finally {
+      $('btnPickLocal').disabled = false;
+    }
+  });
+
+  $('btnOpenLocalPath').addEventListener('click', async () => {
+    const pathVal = $('localVideoPath').value.trim();
+    if (!pathVal) return;
+    $('btnOpenLocalPath').disabled = true;
+    $('dropTitle').textContent = 'Чтение файла с диска...';
+    $('dropSub').textContent = pathVal;
+    try {
+      const proj = await openLocalVideo(pathVal);
+      setLoadedProject(proj);
+    } catch (err) {
+      $('dropTitle').textContent = 'Ошибка открытия файла';
+      $('dropSub').textContent = err.message;
+    } finally {
+      $('btnOpenLocalPath').disabled = false;
+    }
   });
 
   document.querySelectorAll('.preset-card').forEach((card) => {

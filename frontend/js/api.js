@@ -1,5 +1,22 @@
 /** HTTP and SSE API client for ShortCut Studio. */
 
+async function _parseJson(res, fallbackErr) {
+  const text = await res.text();
+  let data = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    if (!res.ok) {
+      throw new Error(`${fallbackErr} (HTTP ${res.status}): ${text.slice(0, 140)}`);
+    }
+    throw new Error(`Некорректный ответ сервера: ${text.slice(0, 140)}`);
+  }
+  if (!res.ok) {
+    throw new Error(data.detail || `${fallbackErr} (HTTP ${res.status})`);
+  }
+  return data;
+}
+
 export async function getHealth() {
   const res = await fetch('/api/health');
   if (!res.ok) throw new Error('Не удалось проверить состояние сервера');
@@ -10,18 +27,28 @@ export async function uploadVideo(file) {
   const fd = new FormData();
   fd.append('file', file);
   const res = await fetch('/api/upload', { method: 'POST', body: fd });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.detail || 'Ошибка загрузки видео');
-  return data;
+  return _parseJson(res, 'Ошибка загрузки видео');
+}
+
+export async function pickLocalVideo() {
+  const res = await fetch('/api/pick-local', { method: 'POST' });
+  return _parseJson(res, 'Ошибка выбора файла с диска');
+}
+
+export async function openLocalVideo(path) {
+  const res = await fetch('/api/open-local', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path }),
+  });
+  return _parseJson(res, 'Ошибка открытия файла');
 }
 
 export async function uploadMusic(file) {
   const fd = new FormData();
   fd.append('file', file);
   const res = await fetch('/api/upload-music', { method: 'POST', body: fd });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.detail || 'Ошибка загрузки аудио');
-  return data;
+  return _parseJson(res, 'Ошибка загрузки аудио');
 }
 
 export async function startAnalyze(payload) {
