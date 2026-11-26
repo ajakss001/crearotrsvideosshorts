@@ -12,7 +12,7 @@ from typing import Callable, Optional
 from .config import OUTPUT_DIR, UPLOADS_DIR, WORK_DIR, find_ffmpeg, find_ffprobe
 from .models import ClipItem, EditEffectsSettings, RenderRequest
 from .silence import compute_kept_segments, detect_silences, remap_words_for_segments
-from .subtitles import generate_ass_subtitles
+from .subtitles import generate_ass_subtitles, generate_banner_ass
 from .tracker import compute_autotrack_crop_x
 
 logger = logging.getLogger(__name__)
@@ -104,27 +104,44 @@ def _build_color_grade_filter(preset: str) -> str:
     )
 
 
-def _build_premiere_filters(effects: EditEffectsSettings, out_duration: float) -> list[str]:
-    """Build Premiere Pro / After Effects style post-processing video filters."""
-    if effects.preset == "clean":
-        return []
+def _build_capcut_filter(name: str) -> Optional[str]:
+    """Return CapCut-style visual filter preset if selected."""
+    if name == "warm_sunset":
+        return "eq=contrast=1.06:saturation=1.22,colorbalance=rs=0.05:gs=0.01:bs=-0.04:rh=0.04:bh=-0.03"
+    if name == "cold_ice":
+        return "eq=contrast=1.08:saturation=0.92,colorbalance=rs=-0.04:gs=0.01:bs=0.06:rh=-0.02:bh=0.05"
+    if name == "bw_noir":
+        return "hue=s=0,eq=contrast=1.22:brightness=-0.02"
+    if name == "vhs_rgb":
+        return "eq=contrast=1.08:saturation=0.88,chromashift=cbh=4:crh=-4"
+    if name == "film_grain":
+        return "noise=alls=9:allf=t+u"
+    return None
 
+
+def _build_premiere_filters(effects: EditEffectsSettings, out_duration: float) -> list[str]:
+    """Build Premiere Pro / After Effects / CapCut style post-processing video filters."""
     filters: list[str] = []
-    if effects.motion_zoom:
-        dur_expr = f"{max(1.0, out_duration):.3f}"
-        filters.append(
-            f"scale=w='trunc(iw*(1+0.055*min(1,t/{dur_expr}))/2)*2':h=-2:eval=frame,"
-            "crop=1080:1920:(iw-1080)/2:(ih-1920)/2"
-        )
-    if effects.color_grade:
-        filters.append(_build_color_grade_filter(effects.preset))
-    if effects.sharpen:
-        filters.append("cas=strength=0.35")
-    if effects.vignette:
-        filters.append("vignette=PI/6")
-    if effects.fade_transitions and out_duration >= 0.7:
-        fade_out_st = max(0.25, out_duration - 0.24)
-        filters.append(f"fade=t=in:st=0:d=0.22,fade=t=out:st={fade_out_st:.3f}:d=0.24")
+    if effects.preset != "clean":
+        if effects.motion_zoom:
+            dur_expr = f"{max(1.0, out_duration):.3f}"
+            filters.append(
+                f"scale=w='trunc(iw*(1+0.055*min(1,t/{dur_expr}))/2)*2':h=-2:eval=frame,"
+                "crop=1080:1920:(iw-1080)/2:(ih-1920)/2"
+            )
+        if effects.color_grade:
+            filters.append(_build_color_grade_filter(effects.preset))
+        if effects.sharpen:
+            filters.append("cas=strength=0.35")
+        if effects.vignette:
+            filters.append("vignette=PI/6")
+        if effects.fade_transitions and out_duration >= 0.7:
+            fade_out_st = max(0.25, out_duration - 0.24)
+            filters.append(f"fade=t=in:st=0:d=0.22,fade=t=out:st={fade_out_st:.3f}:d=0.24")
+
+    capcut_f = _build_capcut_filter(effects.capcut_filter)
+    if capcut_f:
+        filters.append(capcut_f)
     return filters
 
 
@@ -175,18 +192,44 @@ def render_clip(
         ]
         out_duration = clip_dur
 
+    speed = float(req.effects.speed or 1.0)
+    if abs(speed - 1.0) > 0.01:
+        clip_words = [
+            w.model_copy(
+                update={
+                    "start": round(w.start / speed, 3),
+                    "end": round(w.end / speed, 3),
+                }
+            )
+            for w in clip_words
+        ]
+        out_duration = out_duration / speed
+
     out_duration = max(0.2, out_duration)
 
-    # 2. Generate .ass subtitle file inside pure-ASCII clip_work_dir as subs.ass
+    # 2. Generate .ass subtitle & banner files inside pure-ASCII clip_work_dir
     ass_path = clip_work_dir / "subs.ass"
     has_subs = bool(req.subtitles_enabled and len(clip_words) > 0)
     if has_subs:
         generate_ass_subtitles(clip_words, req.subtitle_style, ass_path)
 
+    banner_path = clip_work_dir / "banner.ass"
+    has_banner = bool(req.effects.banner_text and req.effects.banner_text.strip())
+    if has_banner:
+        generate_banner_ass(
+            req.effects.banner_text,
+            req.effects.banner_style,
+            out_duration,
+            banner_path,
+        )
+
     # 3. Compute framing filter expression
     src_w = int(meta["width"])
     src_h = int(meta["height"])
     mode = req.crop.mode
+    x_ratio = (req.crop.x_offset + 1.0) * 0.5
+    y_ratio = (req.crop.y_offset + 1.0) * 0.5
+    zoom = max(1.0, float(req.crop.zoom or 1.0))
 
     if mode == "autotrack":
         if progress_cb:
@@ -199,9 +242,8 @@ def render_clip(
             src_h=src_h,
             kept_segments=kept_segments,
         )
-    elif mode == "center":
-        ratio = (req.crop.x_offset + 1.0) * 0.5
-        crop_x_expr = f"(iw-1080)*{ratio:.4f}"
+    elif mode in ("center", "zoom_pan"):
+        crop_x_expr = f"(iw-1080)*{x_ratio:.4f}"
     else:
         crop_x_expr = "(iw-1080)/2"
 
@@ -228,7 +270,7 @@ def render_clip(
         v_label = "[0:v]"
         a_label = "[0:a]" if has_audio else ""
 
-    # 9:16 Vertical Framing
+    # 9:16 Vertical Framing (6 CapCut modes)
     if mode == "blur_bg":
         filter_parts.append(f"{v_label}split=2[vbg_src][vfg_src]")
         filter_parts.append(
@@ -245,54 +287,107 @@ def render_clip(
                 "[vfg_src]scale=1080:1920:force_original_aspect_ratio=decrease[vfg]"
             )
         filter_parts.append("[vbg][vfg]overlay=(W-w)/2:(H-h)/2[vframed]")
-    else:
+    elif mode == "fit_black":
         filter_parts.append(
-            f"{v_label}scale=w='if(gte(iw/ih,1080/1920),-2,1080)':"
-            f"h='if(gte(iw/ih,1080/1920),1920,-2)',"
-            f"crop=1080:1920:x='{crop_x_expr}':y='(ih-1920)/2'[vframed]"
+            f"{v_label}scale=1080:1920:force_original_aspect_ratio=decrease,"
+            "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black[vframed]"
         )
+    elif mode == "split_top":
+        filter_parts.append(f"{v_label}split=2[vtop_src][vbot_src]")
+        filter_parts.append(
+            f"[vtop_src]scale=1080:960:force_original_aspect_ratio=increase,"
+            f"crop=1080:960:x='(iw-1080)*{x_ratio:.4f}':y='(ih-960)*{y_ratio:.4f}'[vtop]"
+        )
+        filter_parts.append(
+            "[vbot_src]scale=1080:960:force_original_aspect_ratio=decrease,"
+            "pad=1080:960:(ow-iw)/2:(oh-ih)/2:black[vbot]"
+        )
+        filter_parts.append("[vtop][vbot]vstack=inputs=2[vframed]")
+    else:
+        scale_chain = (
+            f"{v_label}scale=w='if(gte(iw/ih,1080/1920),-2,1080)':"
+            f"h='if(gte(iw/ih,1080/1920),1920,-2)'"
+        )
+        if zoom > 1.01 and mode != "autotrack":
+            scale_chain += f",scale=w='trunc(iw*{zoom:.3f}/2)*2':h='trunc(ih*{zoom:.3f}/2)*2'"
+        y_expr = f"(ih-1920)*{y_ratio:.4f}" if mode in ("center", "zoom_pan") else "(ih-1920)/2"
+        filter_parts.append(f"{scale_chain},crop=1080:1920:x='{crop_x_expr}':y='{y_expr}'[vframed]")
 
-    # FPS + Premiere/AE post-processing + ASS subtitles (relative subs.ass with cwd=clip_work_dir)
-    post_filters = [f"fps={req.crop.fps}"]
+    # Speed, Mirror, FPS, Premiere/CapCut filters, Banner & ASS Subtitles
+    post_filters: list[str] = []
+    if req.crop.mirror:
+        post_filters.append("hflip")
+    if abs(speed - 1.0) > 0.01:
+        post_filters.append(f"setpts=PTS/{speed:.4f}")
+    post_filters.append(f"fps={req.crop.fps}")
     post_filters.extend(_build_premiere_filters(req.effects, out_duration))
     if has_subs:
         post_filters.append("ass=subs.ass")
+    if has_banner:
+        post_filters.append("ass=banner.ass")
     post_filters.append("format=yuv420p")
     filter_parts.append(f"[vframed]{','.join(post_filters)}[vout]")
 
-    # Audio chain
+    # Audio mixer chain (CapCut Voice Volume, Denoise, Essential Sound, Loudnorm, Ducking, Music Fade)
     music_path = _resolve_music_path(req.audio.music_id)
-    if not has_audio:
+    voice_vol = float(req.audio.voice_volume)
+    voice_muted = (not has_audio) or (voice_vol <= 0.005)
+
+    if voice_muted:
         filter_parts.append(f"anullsrc=channel_layout=stereo:sample_rate=44100:d={out_duration:.3f}[asilent]")
-        a_label = "[asilent]"
+        voice_out = "[asilent]"
+    else:
+        voice_out = a_label
+        if kept_segments is not None:
+            filter_parts.append(f"{voice_out}asetpts=N/SR/TB[aclean]")
+            voice_out = "[aclean]"
 
-    voice_out = a_label
-    if kept_segments is not None and has_audio:
-        filter_parts.append(f"{voice_out}asetpts=N/SR/TB[aclean]")
-        voice_out = "[aclean]"
+        if abs(speed - 1.0) > 0.01:
+            filter_parts.append(f"{voice_out}atempo={speed:.4f}[aspeed]")
+            voice_out = "[aspeed]"
 
-    if req.effects.preset != "clean" and req.effects.voice_enhance and has_audio:
-        filter_parts.append(
-            f"{voice_out}highpass=f=80,acompressor=threshold=-18dB:ratio=2.8:attack=12:release=120:makeup=2[aenh]"
-        )
-        voice_out = "[aenh]"
+        if req.audio.denoise:
+            filter_parts.append(f"{voice_out}afftdn=nf=-25[adenoise]")
+            voice_out = "[adenoise]"
 
-    if req.audio.loudnorm and has_audio:
-        filter_parts.append(f"{voice_out}loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,asetpts=N/SR/TB[avoice]")
-        voice_out = "[avoice]"
+        if req.effects.preset != "clean" and req.effects.voice_enhance:
+            filter_parts.append(
+                f"{voice_out}highpass=f=80,acompressor=threshold=-18dB:ratio=2.8:attack=12:release=120:makeup=2[aenh]"
+            )
+            voice_out = "[aenh]"
 
-    if req.effects.preset != "clean" and req.effects.fade_transitions and out_duration >= 0.7:
-        afade_out_st = max(0.25, out_duration - 0.24)
-        filter_parts.append(
-            f"{voice_out}afade=t=in:st=0:d=0.18,afade=t=out:st={afade_out_st:.3f}:d=0.24[afaded]"
-        )
-        voice_out = "[afaded]"
+        if abs(voice_vol - 1.0) > 0.01:
+            filter_parts.append(f"{voice_out}volume={voice_vol:.3f}[avol]")
+            voice_out = "[avol]"
+
+        if req.audio.loudnorm:
+            filter_parts.append(f"{voice_out}loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,asetpts=N/SR/TB[avoice]")
+            voice_out = "[avoice]"
+
+        if req.effects.preset != "clean" and req.effects.fade_transitions and out_duration >= 0.7:
+            afade_out_st = max(0.25, out_duration - 0.24)
+            filter_parts.append(
+                f"{voice_out}afade=t=in:st=0:d=0.18,afade=t=out:st={afade_out_st:.3f}:d=0.24[afaded]"
+            )
+            voice_out = "[afaded]"
 
     if music_path is not None:
-        filter_parts.append(f"[1:a]volume={req.audio.music_volume:.3f}[amusic]")
-        filter_parts.append(
-            f"{voice_out}[amusic]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
-        )
+        m_filters = [f"volume={req.audio.music_volume:.3f}"]
+        if req.audio.music_fade and out_duration >= 1.0:
+            mf_out = max(0.3, out_duration - 0.45)
+            m_filters.append(f"afade=t=in:st=0:d=0.35,afade=t=out:st={mf_out:.3f}:d=0.45")
+        filter_parts.append(f"[1:a]{','.join(m_filters)}[amusic]")
+
+        if req.audio.ducking and not voice_muted:
+            filter_parts.append(
+                f"{voice_out}asplit=2[av_main][av_sc];"
+                "[amusic][av_sc]sidechaincompress=threshold=0.04:ratio=4:attack=25:release=250[aducked];"
+                "[av_main][aducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+            )
+        else:
+            filter_parts.append(
+                f"{voice_out}[amusic]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+            )
     else:
         if voice_out != "[aout]":
             filter_parts.append(f"{voice_out}acopy[aout]")

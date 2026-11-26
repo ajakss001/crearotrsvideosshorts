@@ -981,3 +981,123 @@ input[type="range"] {
   gap: 8px 10px;
   margin-top: 8px;
 }
+
+/* CapCut 9:16 Modes, Safe Zones & Top Banner Preview */
+.stage-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.segmented-wrap {
+  flex-wrap: wrap;
+}
+
+.segmented-wrap .seg-btn {
+  flex: 1 1 30%;
+  font-size: 11px;
+  padding: 6px 6px;
+}
+
+.video-main.mode-fit-black {
+  object-fit: contain;
+  background: #000;
+}
+
+.video-main.mode-split-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 50%;
+  width: 100%;
+  object-fit: contain;
+  background: #000;
+}
+
+.video-bg-blur.mode-split-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: auto;
+  height: 50%;
+  width: 100%;
+  object-fit: cover;
+  filter: none;
+  transform: none;
+}
+
+.banner-overlay {
+  position: absolute;
+  top: 7%;
+  left: 8%;
+  right: 8%;
+  z-index: 6;
+  text-align: center;
+  font-weight: 800;
+  font-size: 15px;
+  line-height: 1.25;
+  padding: 7px 12px;
+  border-radius: 8px;
+  pointer-events: none;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+}
+
+.banner-overlay.style-white_box {
+  background: #ffffff;
+  color: #111111;
+}
+
+.banner-overlay.style-yellow_box {
+  background: #ffe600;
+  color: #111111;
+}
+
+.banner-overlay.style-red_box {
+  background: #e62e38;
+  color: #ffffff;
+}
+
+.banner-overlay.style-clean_text {
+  background: transparent;
+  color: #ffffff;
+  text-shadow: 0 2px 6px #000, 0 0 4px #000;
+  box-shadow: none;
+}
+
+.safe-zone-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  pointer-events: none;
+  border: 1px dashed rgba(0, 229, 255, 0.35);
+}
+
+.safe-zone-overlay .sz-right {
+  position: absolute;
+  right: 6px;
+  bottom: 18%;
+  width: 38px;
+  height: 160px;
+  border-radius: 10px;
+  border: 1px dashed rgba(255, 77, 109, 0.75);
+  background: rgba(255, 77, 109, 0.14);
+}
+
+.safe-zone-overlay .sz-bottom {
+  position: absolute;
+  left: 8px;
+  right: 52px;
+  bottom: 10px;
+  height: 54px;
+  border-radius: 8px;
+  border: 1px dashed rgba(255, 214, 10, 0.75);
+  background: rgba(255, 214, 10, 0.12);
+  color: #ffd60a;
+  font-size: 10px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}

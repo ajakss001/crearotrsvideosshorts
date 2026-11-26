@@ -149,3 +149,46 @@ def generate_ass_subtitles(
     # UTF-8 with BOM is mandatory so FFmpeg/libass renders Cyrillic cleanly on Windows
     output_path.write_text(content, encoding="utf-8-sig")
     return output_path
+
+
+def generate_banner_ass(
+    text: str,
+    banner_style: str,
+    duration: float,
+    output_path: Path,
+) -> Path:
+    """Write a CapCut-style top hook banner .ass file (UTF-8 with BOM)."""
+    styles_map = {
+        "white_box": ("&H00111111", "&H00FFFFFF", 3, 18),
+        "yellow_box": ("&H00111111", "&H0000E6FF", 3, 18),
+        "red_box": ("&H00FFFFFF", "&H00382EE6", 3, 18),
+        "clean_text": ("&H00FFFFFF", "&H00000000", 1, 6),
+    }
+    primary, outline_col, border_style, outline_sz = styles_map.get(
+        banner_style, styles_map["white_box"]
+    )
+    escaped = _escape_ass_text(text.strip())
+    end_ts = _format_ass_time(max(0.2, duration))
+
+    content = (
+        "[Script Info]\n"
+        "Title: ShortCut Studio Top Banner\n"
+        "ScriptType: v4.00+\n"
+        "PlayResX: 1080\n"
+        "PlayResY: 1920\n"
+        "WrapStyle: 2\n"
+        "ScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
+        "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
+        "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Banner,Montserrat ExtraBold,54,{primary},&H000000FF,{outline_col},&H60000000,"
+        f"-1,0,0,0,100,100,0,0,{border_style},{outline_sz},2,8,70,70,130,1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        f"Dialogue: 1,0:00:00.00,{end_ts},Banner,,0,0,0,,{{\\fad(120,120)}}{escaped}\n"
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(content, encoding="utf-8-sig")
+    return output_path

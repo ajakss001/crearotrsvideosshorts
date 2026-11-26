@@ -38,10 +38,13 @@ class SubtitleStyle(BaseModel):
 
 
 class CropSettings(BaseModel):
-    """Vertical 9:16 framing and output framerate settings."""
+    """Vertical 9:16 framing, zoom/pan, mirror, and output framerate settings."""
 
-    mode: Literal["center", "autotrack", "blur_bg"] = "center"
+    mode: Literal["center", "autotrack", "blur_bg", "fit_black", "split_top", "zoom_pan"] = "center"
     x_offset: float = Field(default=0.0, ge=-1.0, le=1.0)
+    y_offset: float = Field(default=0.0, ge=-1.0, le=1.0)
+    zoom: float = Field(default=1.0, ge=1.0, le=2.5)
+    mirror: bool = False
     fps: Literal[30, 60] = 30
 
 
@@ -54,9 +57,13 @@ class SilenceSettings(BaseModel):
 
 
 class AudioSettings(BaseModel):
-    """Audio normalization and background music mixing settings."""
+    """Full CapCut-style audio mixer settings."""
 
     loudnorm: bool = True
+    voice_volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    denoise: bool = False
+    ducking: bool = True
+    music_fade: bool = True
     music_id: Optional[str] = None
     music_volume: float = Field(default=0.12, ge=0.0, le=1.0)
 
@@ -71,7 +78,7 @@ class LLMSettings(BaseModel):
 
 
 class EditEffectsSettings(BaseModel):
-    """Premiere Pro & After Effects style post-processing presets and toggles."""
+    """Premiere Pro, After Effects & CapCut style post-processing presets and toggles."""
 
     preset: Literal["clean", "pro_reels", "gaming_punch", "cinema"] = "pro_reels"
     color_grade: bool = True
@@ -81,6 +88,10 @@ class EditEffectsSettings(BaseModel):
     fade_transitions: bool = True
     voice_enhance: bool = True
     blur_frame_border: bool = True
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    capcut_filter: Literal["none", "warm_sunset", "cold_ice", "bw_noir", "vhs_rgb", "film_grain"] = "none"
+    banner_text: str = ""
+    banner_style: Literal["white_box", "yellow_box", "red_box", "clean_text"] = "white_box"
 
 
 class AnalyzeRequest(BaseModel):

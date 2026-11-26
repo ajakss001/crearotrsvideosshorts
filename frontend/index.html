@@ -169,7 +169,10 @@
         <section class="panel panel-stage">
           <div class="stage-topbar">
             <span id="activeClipTitle" class="stage-title">Клип не выбран</span>
-            <span id="cropModeBadge" class="pill pill-muted">Режим: Центр</span>
+            <div class="stage-badges">
+              <button id="btnSafeZone" class="btn btn-xs btn-ghost" type="button" title="Показать безопасные зоны TikTok / Reels">📱 Сетка 9:16</button>
+              <span id="cropModeBadge" class="pill pill-muted">Режим: Центр</span>
+            </div>
           </div>
 
           <div class="viewport-wrapper">
@@ -179,7 +182,12 @@
               <div id="autotrackGuide" class="autotrack-guide hidden">
                 <span>🎯 AUTO-TRACK</span>
               </div>
+              <div id="bannerOverlay" class="banner-overlay hidden"></div>
               <div id="subtitleOverlay" class="subtitle-overlay pos-bottom"></div>
+              <div id="safeZoneOverlay" class="safe-zone-overlay hidden">
+                <div class="sz-right"></div>
+                <div class="sz-bottom">Зона описания и кнопок TikTok / Reels</div>
+              </div>
             </div>
           </div>
 
@@ -317,25 +325,78 @@
             </div>
 
             <div class="inspector-section">
-              <h4>Формат 9:16 (1080×1920)</h4>
+              <h4>Формат 9:16 (CapCut Canvas)</h4>
               <div class="form-row">
                 <label>Режим кадрирования</label>
-                <div class="segmented" id="cropModeGroup">
+                <div class="segmented segmented-wrap" id="cropModeGroup">
                   <button type="button" class="seg-btn active" data-val="center">Центр / X</button>
-                  <button type="button" class="seg-btn" data-val="autotrack">Авто-трекинг</button>
+                  <button type="button" class="seg-btn" data-val="zoom_pan">Zoom &amp; Pan</button>
                   <button type="button" class="seg-btn" data-val="blur_bg">Размытый фон</button>
+                  <button type="button" class="seg-btn" data-val="fit_black">Вписать (чёрный)</button>
+                  <button type="button" class="seg-btn" data-val="split_top">Split (верх+низ)</button>
+                  <button type="button" class="seg-btn" data-val="autotrack">Авто-трекинг</button>
                 </div>
+              </div>
+              <div id="zoomRow" class="form-row">
+                <label for="cropZoom">Масштаб (Zoom): <strong id="cropZoomVal">1.00</strong>x</label>
+                <input id="cropZoom" type="range" min="1" max="2.5" step="0.05" value="1" />
               </div>
               <div id="xOffsetRow" class="form-row">
                 <label for="cropXOffset">Сдвиг по X (или перетащите видео): <strong id="cropXVal">0.00</strong></label>
                 <input id="cropXOffset" type="range" min="-1" max="1" step="0.02" value="0" />
               </div>
-              <div class="form-row">
-                <label>Частота кадров (FPS)</label>
+              <div id="yOffsetRow" class="form-row">
+                <label for="cropYOffset">Сдвиг по Y (вверх/вниз): <strong id="cropYVal">0.00</strong></label>
+                <input id="cropYOffset" type="range" min="-1" max="1" step="0.02" value="0" />
+              </div>
+              <div class="form-row inline-split">
+                <label class="checkbox-inline">
+                  <input id="cropMirror" type="checkbox" />
+                  <span>Отразить (Mirror)</span>
+                </label>
                 <div class="segmented" id="cropFpsGroup">
                   <button type="button" class="seg-btn active" data-val="30">30 FPS</button>
                   <button type="button" class="seg-btn" data-val="60">60 FPS</button>
                 </div>
+              </div>
+            </div>
+
+            <div class="inspector-section">
+              <h4>Скорость, Фильтры и Плашка (CapCut)</h4>
+              <div class="form-row">
+                <label>Скорость клипа: <strong id="fxSpeedVal">1.00</strong>x</label>
+                <div class="segmented" id="fxSpeedGroup">
+                  <button type="button" class="seg-btn" data-val="0.5">0.5x</button>
+                  <button type="button" class="seg-btn" data-val="0.75">0.75x</button>
+                  <button type="button" class="seg-btn active" data-val="1">1x</button>
+                  <button type="button" class="seg-btn" data-val="1.25">1.25x</button>
+                  <button type="button" class="seg-btn" data-val="1.5">1.5x</button>
+                  <button type="button" class="seg-btn" data-val="2">2x</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label for="fxCapcutFilter">Фильтр CapCut</label>
+                <select id="fxCapcutFilter">
+                  <option value="none" selected>Без фильтра</option>
+                  <option value="warm_sunset">Warm Sunset (тёплый)</option>
+                  <option value="cold_ice">Cold Ice (холодный)</option>
+                  <option value="bw_noir">B&amp;W Noir (чёрно-белый)</option>
+                  <option value="vhs_rgb">VHS / RGB Split</option>
+                  <option value="film_grain">Кино-зерно (Film Grain)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label for="fxBannerText">Верхняя плашка-заголовок (опционально)</label>
+                <input id="fxBannerText" type="text" placeholder="Например: ЛУЧШИЙ МОМЕНТ 🔥" maxlength="60" />
+              </div>
+              <div class="form-row">
+                <label for="fxBannerStyle">Стиль плашки</label>
+                <select id="fxBannerStyle">
+                  <option value="white_box" selected>Белая плашка / чёрный текст</option>
+                  <option value="yellow_box">Жёлтая плашка / чёрный текст</option>
+                  <option value="red_box">Красная плашка / белый текст</option>
+                  <option value="clean_text">Прозрачный фон + обводка</option>
+                </select>
               </div>
             </div>
 
@@ -356,19 +417,40 @@
             </div>
 
             <div class="inspector-section">
-              <h4>Обработка звука</h4>
-              <label class="checkbox-inline">
-                <input id="audioLoudnorm" type="checkbox" checked />
-                <span>Нормализация голоса (loudnorm -14 LUFS)</span>
-              </label>
-              <div class="form-row" style="margin-top: 8px;">
+              <h4>Аудио-микшер (Регулирование звука)</h4>
+              <div class="form-row">
+                <div class="inline-split">
+                  <label for="voiceVolume">Громкость оригинала: <strong id="voiceVolVal">100</strong>%</label>
+                  <button id="btnMuteVoice" class="btn btn-xs btn-ghost" type="button">🔇 Без звука</button>
+                </div>
+                <input id="voiceVolume" type="range" min="0" max="200" step="5" value="100" />
+              </div>
+              <div class="fx-toggles-grid" style="margin-bottom: 8px;">
+                <label class="checkbox-inline">
+                  <input id="audioLoudnorm" type="checkbox" checked />
+                  <span>Loudnorm -14 LUFS</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input id="audioDenoise" type="checkbox" />
+                  <span>Шумоподавление</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input id="audioDucking" type="checkbox" checked />
+                  <span>Приглушать музыку под голос</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input id="audioMusicFade" type="checkbox" checked />
+                  <span>Fade музыки</span>
+                </label>
+              </div>
+              <div class="form-row">
                 <label for="musicFileInput">Фоновая музыка (опционально)</label>
                 <input id="musicFileInput" type="file" accept=".mp3,.wav,.m4a,.aac,.ogg" />
                 <span id="musicStatus" class="muted-small">Трек не выбран</span>
               </div>
               <div class="form-row">
                 <label for="musicVolume">Громкость музыки: <strong id="musicVolVal">12</strong>%</label>
-                <input id="musicVolume" type="range" min="0" max="35" step="1" value="12" />
+                <input id="musicVolume" type="range" min="0" max="100" step="1" value="12" />
               </div>
             </div>
           </div>

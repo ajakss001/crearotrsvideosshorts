@@ -32,6 +32,9 @@ const state = {
   crop: {
     mode: 'autotrack',
     x_offset: 0.0,
+    y_offset: 0.0,
+    zoom: 1.0,
+    mirror: false,
     fps: 30,
   },
   silence: {
@@ -41,6 +44,10 @@ const state = {
   },
   audio: {
     loudnorm: true,
+    voice_volume: 1.0,
+    denoise: false,
+    ducking: true,
+    music_fade: true,
     music_id: null,
     music_volume: 0.12,
   },
@@ -53,6 +60,10 @@ const state = {
     fade_transitions: true,
     voice_enhance: true,
     blur_frame_border: true,
+    speed: 1.0,
+    capcut_filter: 'none',
+    banner_text: '',
+    banner_style: 'white_box',
   },
 };
 
@@ -64,6 +75,7 @@ const player = new StudioPlayer(
     bgBlurVideo: $('bgBlurVideo'),
     previewFrame: $('previewFrame'),
     autotrackGuide: $('autotrackGuide'),
+    bannerOverlay: $('bannerOverlay'),
     subtitleOverlay: $('subtitleOverlay'),
     timeReadout: $('timeReadout'),
     chkLoopClip: $('chkLoopClip'),
@@ -119,7 +131,16 @@ function syncInspectorFromState() {
   $('silenceEnabled').checked = state.silence.enabled;
   $('cropXOffset').value = String(state.crop.x_offset);
   $('cropXVal').textContent = state.crop.x_offset.toFixed(2);
-  $('xOffsetRow').classList.toggle('hidden', state.crop.mode !== 'center');
+  $('cropYOffset').value = String(state.crop.y_offset);
+  $('cropYVal').textContent = state.crop.y_offset.toFixed(2);
+  $('cropZoom').value = String(state.crop.zoom);
+  $('cropZoomVal').textContent = state.crop.zoom.toFixed(2);
+  $('cropMirror').checked = state.crop.mirror;
+
+  const panMode = ['center', 'zoom_pan', 'split_top'].includes(state.crop.mode);
+  $('xOffsetRow').classList.toggle('hidden', !panMode);
+  $('yOffsetRow').classList.toggle('hidden', !panMode);
+  $('zoomRow').classList.toggle('hidden', !['center', 'zoom_pan'].includes(state.crop.mode));
 
   document.querySelectorAll('#cropModeGroup .seg-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.val === state.crop.mode);
@@ -546,10 +567,14 @@ function setupStudioControls() {
     });
   });
 
-  // Crop & FPS
+  // Crop, Zoom, Pan, Mirror & FPS
   setupSegmented('cropModeGroup', (val) => {
     state.crop.mode = val;
-    $('xOffsetRow').classList.toggle('hidden', val !== 'center');
+    syncInspectorFromState();
+  });
+  $('cropZoom').addEventListener('input', (e) => {
+    state.crop.zoom = Number(e.target.value);
+    $('cropZoomVal').textContent = state.crop.zoom.toFixed(2);
     player.applyCropPreview();
   });
   $('cropXOffset').addEventListener('input', (e) => {
@@ -557,8 +582,40 @@ function setupStudioControls() {
     $('cropXVal').textContent = state.crop.x_offset.toFixed(2);
     player.applyCropPreview();
   });
+  $('cropYOffset').addEventListener('input', (e) => {
+    state.crop.y_offset = Number(e.target.value);
+    $('cropYVal').textContent = state.crop.y_offset.toFixed(2);
+    player.applyCropPreview();
+  });
+  $('cropMirror').addEventListener('change', (e) => {
+    state.crop.mirror = e.target.checked;
+    player.applyCropPreview();
+  });
   setupSegmented('cropFpsGroup', (val) => {
     state.crop.fps = Number(val);
+  });
+
+  // CapCut Speed, Filter, Top Banner & Safe Zone
+  setupSegmented('fxSpeedGroup', (val) => {
+    state.effects.speed = Number(val);
+    $('fxSpeedVal').textContent = Number(val).toFixed(2);
+    player.applyCropPreview();
+  });
+  $('fxCapcutFilter').addEventListener('change', (e) => {
+    state.effects.capcut_filter = e.target.value;
+    player.applyCropPreview();
+  });
+  $('fxBannerText').addEventListener('input', (e) => {
+    state.effects.banner_text = e.target.value;
+    player.applyCropPreview();
+  });
+  $('fxBannerStyle').addEventListener('change', (e) => {
+    state.effects.banner_style = e.target.value;
+    player.applyCropPreview();
+  });
+  $('btnSafeZone').addEventListener('click', () => {
+    $('safeZoneOverlay').classList.toggle('hidden');
+    $('btnSafeZone').classList.toggle('active');
   });
 
   // Jump-cut silence
@@ -574,9 +631,32 @@ function setupStudioControls() {
     $('silenceMinDurVal').textContent = e.target.value;
   });
 
-  // Audio & Music
+  // Audio & Music Mixer
+  $('voiceVolume').addEventListener('input', (e) => {
+    state.audio.voice_volume = Number(e.target.value) / 100;
+    $('voiceVolVal').textContent = e.target.value;
+    $('btnMuteVoice').textContent = state.audio.voice_volume <= 0 ? '🔊 Вкл 100%' : '🔇 Без звука';
+    player.applyCropPreview();
+  });
+  $('btnMuteVoice').addEventListener('click', () => {
+    const mute = state.audio.voice_volume > 0;
+    state.audio.voice_volume = mute ? 0 : 1.0;
+    $('voiceVolume').value = mute ? '0' : '100';
+    $('voiceVolVal').textContent = mute ? '0' : '100';
+    $('btnMuteVoice').textContent = mute ? '🔊 Вкл 100%' : '🔇 Без звука';
+    player.applyCropPreview();
+  });
   $('audioLoudnorm').addEventListener('change', (e) => {
     state.audio.loudnorm = e.target.checked;
+  });
+  $('audioDenoise').addEventListener('change', (e) => {
+    state.audio.denoise = e.target.checked;
+  });
+  $('audioDucking').addEventListener('change', (e) => {
+    state.audio.ducking = e.target.checked;
+  });
+  $('audioMusicFade').addEventListener('change', (e) => {
+    state.audio.music_fade = e.target.checked;
   });
   $('musicVolume').addEventListener('input', (e) => {
     state.audio.music_volume = Number(e.target.value) / 100;
