@@ -1,0 +1,391 @@
+"""FFmpeg clip rendering pipeline (9:16 framing, jump-cut, ASS subtitles, audio mixing)."""
+
+from __future__ import annotations
+
+import logging
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Callable, Optional
+
+from .config import OUTPUT_DIR, UPLOADS_DIR, WORK_DIR, find_ffmpeg, find_ffprobe
+from .models import ClipItem, EditEffectsSettings, RenderRequest
+from .silence import compute_kept_segments, detect_silences, remap_words_for_segments
+from .subtitles import generate_ass_subtitles
+from .tracker import compute_autotrack_crop_x
+
+logger = logging.getLogger(__name__)
+
+_OUT_TIME_US_RE = re.compile(r"out_time_us=(\d+)")
+
+
+def probe_video(video_path: str) -> dict:
+    """Probe duration, resolution, fps, and audio availability using ffprobe."""
+    ffprobe = find_ffprobe()
+    cmd = [
+        ffprobe,
+        "-v",
+        "quiet",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        video_path,
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffprobe failed for {video_path}: {proc.stderr}")
+
+    import json
+
+    info = json.loads(proc.stdout or "{}")
+    streams = info.get("streams", [])
+    v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    a_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    if v_stream is None:
+        raise ValueError("Файл не содержит видеодорожку")
+
+    width = int(v_stream.get("width", 1920))
+    height = int(v_stream.get("height", 1080))
+    duration = float(info.get("format", {}).get("duration") or v_stream.get("duration") or 0.0)
+
+    fps = 30.0
+    rate_str = v_stream.get("avg_frame_rate") or v_stream.get("r_frame_rate") or "30/1"
+    if "/" in rate_str:
+        num, den = rate_str.split("/", 1)
+        if float(den) > 0:
+            fps = round(float(num) / float(den), 2)
+    else:
+        fps = float(rate_str)
+
+    return {
+        "duration": round(duration, 3),
+        "width": width,
+        "height": height,
+        "fps": fps,
+        "has_audio": a_stream is not None,
+    }
+
+
+def _sanitize_filename(name: str) -> str:
+    """Keep Cyrillic/Latin letters, digits, spaces, dashes, underscores cleanly for Windows."""
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+    return cleaned or "clip"
+
+
+def _resolve_music_path(music_id: Optional[str]) -> Optional[Path]:
+    """Locate uploaded background music file by music_id."""
+    if not music_id:
+        return None
+    music_dir = UPLOADS_DIR / "music" / music_id
+    if not music_dir.is_dir():
+        return None
+    files = [p for p in music_dir.iterdir() if p.is_file()]
+    return files[0] if files else None
+
+
+def _build_color_grade_filter(preset: str) -> str:
+    """Return Lumetri-style FFmpeg color grading filter chain for the chosen preset."""
+    if preset == "gaming_punch":
+        return (
+            "eq=contrast=1.13:brightness=0.01:saturation=1.26,"
+            "colorbalance=rs=0.02:gs=0.0:bs=0.03:rh=0.02:bh=0.02"
+        )
+    if preset == "cinema":
+        return (
+            "eq=contrast=1.11:brightness=-0.01:saturation=1.08,"
+            "colorbalance=rs=-0.03:gs=0.0:bs=0.04:rh=0.04:gh=0.01:bh=-0.03"
+        )
+    # Default: pro_reels
+    return (
+        "eq=contrast=1.08:brightness=0.01:saturation=1.18,"
+        "colorbalance=rs=0.02:gs=0.0:bs=-0.02:rm=0.02:gm=0.01:bm=-0.01"
+    )
+
+
+def _build_premiere_filters(effects: EditEffectsSettings, out_duration: float) -> list[str]:
+    """Build Premiere Pro / After Effects style post-processing video filters."""
+    if effects.preset == "clean":
+        return []
+
+    filters: list[str] = []
+    if effects.motion_zoom:
+        dur_expr = f"{max(1.0, out_duration):.3f}"
+        filters.append(
+            f"scale=w='trunc(iw*(1+0.055*min(1,t/{dur_expr}))/2)*2':h=-2:eval=frame,"
+            "crop=1080:1920:(iw-1080)/2:(ih-1920)/2"
+        )
+    if effects.color_grade:
+        filters.append(_build_color_grade_filter(effects.preset))
+    if effects.sharpen:
+        filters.append("cas=strength=0.35")
+    if effects.vignette:
+        filters.append("vignette=PI/6")
+    if effects.fade_transitions and out_duration >= 0.7:
+        fade_out_st = max(0.25, out_duration - 0.24)
+        filters.append(f"fade=t=in:st=0:d=0.22,fade=t=out:st={fade_out_st:.3f}:d=0.24")
+    return filters
+
+
+def render_clip(
+    job_id: str,
+    clip_idx: int,
+    clip: ClipItem,
+    video_path: str,
+    meta: dict,
+    req: RenderRequest,
+    progress_cb: Optional[Callable[[float, str], None]] = None,
+) -> dict:
+    """Render a single clip to 1080x1920 MP4 and move it to output/."""
+    ffmpeg = find_ffmpeg()
+    clip_work_dir = WORK_DIR / job_id / f"clip_{clip_idx}"
+    clip_work_dir.mkdir(parents=True, exist_ok=True)
+
+    clip_start = max(0.0, float(clip.start))
+    clip_end = min(float(meta["duration"]), float(clip.end))
+    clip_dur = max(0.2, clip_end - clip_start)
+    has_audio = bool(meta.get("has_audio", True))
+
+    # 1. Jump-cut silence detection & word timestamp mapping
+    kept_segments: Optional[list[tuple[float, float]]] = None
+    if req.silence.enabled and has_audio:
+        if progress_cb:
+            progress_cb(5.0, f"{clip.title}: поиск пауз...")
+        silences = detect_silences(
+            video_path,
+            clip_start=clip_start,
+            clip_end=clip_end,
+            threshold_db=req.silence.threshold_db,
+            min_duration=req.silence.min_duration,
+        )
+        kept_segments = compute_kept_segments(clip_dur, silences)
+        clip_words = remap_words_for_segments(req.words, clip_start, clip_end, kept_segments)
+        out_duration = sum(e - s for s, e in kept_segments)
+    else:
+        clip_words = [
+            w.model_copy(
+                update={
+                    "start": round(max(0.0, w.start - clip_start), 3),
+                    "end": round(min(clip_dur, w.end - clip_start), 3),
+                }
+            )
+            for w in req.words
+            if w.end > clip_start and w.start < clip_end
+        ]
+        out_duration = clip_dur
+
+    out_duration = max(0.2, out_duration)
+
+    # 2. Generate .ass subtitle file inside pure-ASCII clip_work_dir as subs.ass
+    ass_path = clip_work_dir / "subs.ass"
+    has_subs = bool(req.subtitles_enabled and len(clip_words) > 0)
+    if has_subs:
+        generate_ass_subtitles(clip_words, req.subtitle_style, ass_path)
+
+    # 3. Compute framing filter expression
+    src_w = int(meta["width"])
+    src_h = int(meta["height"])
+    mode = req.crop.mode
+
+    if mode == "autotrack":
+        if progress_cb:
+            progress_cb(15.0, f"{clip.title}: авто-трекинг объекта...")
+        crop_x_expr = compute_autotrack_crop_x(
+            video_path,
+            clip_start=clip_start,
+            clip_end=clip_end,
+            src_w=src_w,
+            src_h=src_h,
+            kept_segments=kept_segments,
+        )
+    elif mode == "center":
+        ratio = (req.crop.x_offset + 1.0) * 0.5
+        crop_x_expr = f"(iw-1080)*{ratio:.4f}"
+    else:
+        crop_x_expr = "(iw-1080)/2"
+
+    # 4. Build filter_complex script (written to ASCII file to avoid Windows CMD quoting/length limits)
+    filter_parts: list[str] = []
+    if kept_segments is not None and len(kept_segments) > 1:
+        seg_inputs: list[str] = []
+        for k, (ks, ke) in enumerate(kept_segments):
+            filter_parts.append(f"[0:v]trim=start={ks:.3f}:end={ke:.3f},setpts=PTS-STARTPTS[vseg{k}]")
+            filter_parts.append(f"[0:a]atrim=start={ks:.3f}:end={ke:.3f},asetpts=PTS-STARTPTS[aseg{k}]")
+            seg_inputs.append(f"[vseg{k}][aseg{k}]")
+        filter_parts.append(
+            f"{''.join(seg_inputs)}concat=n={len(kept_segments)}:v=1:a=1[vbase][abase]"
+        )
+        v_label = "[vbase]"
+        a_label = "[abase]"
+    elif kept_segments is not None and len(kept_segments) == 1:
+        ks, ke = kept_segments[0]
+        filter_parts.append(f"[0:v]trim=start={ks:.3f}:end={ke:.3f},setpts=PTS-STARTPTS[vbase]")
+        filter_parts.append(f"[0:a]atrim=start={ks:.3f}:end={ke:.3f},asetpts=PTS-STARTPTS[abase]")
+        v_label = "[vbase]"
+        a_label = "[abase]"
+    else:
+        v_label = "[0:v]"
+        a_label = "[0:a]" if has_audio else ""
+
+    # 9:16 Vertical Framing
+    if mode == "blur_bg":
+        filter_parts.append(f"{v_label}split=2[vbg_src][vfg_src]")
+        filter_parts.append(
+            "[vbg_src]scale=1080:1920:force_original_aspect_ratio=increase,"
+            "crop=1080:1920,boxblur=30:6,eq=brightness=-0.11:saturation=1.12[vbg]"
+        )
+        if req.effects.preset != "clean" and req.effects.blur_frame_border:
+            filter_parts.append(
+                "[vfg_src]scale=1044:1880:force_original_aspect_ratio=decrease,"
+                "pad=iw+8:ih+8:4:4:color=white@0.22[vfg]"
+            )
+        else:
+            filter_parts.append(
+                "[vfg_src]scale=1080:1920:force_original_aspect_ratio=decrease[vfg]"
+            )
+        filter_parts.append("[vbg][vfg]overlay=(W-w)/2:(H-h)/2[vframed]")
+    else:
+        filter_parts.append(
+            f"{v_label}scale=w='if(gte(iw/ih,1080/1920),-2,1080)':"
+            f"h='if(gte(iw/ih,1080/1920),1920,-2)',"
+            f"crop=1080:1920:x='{crop_x_expr}':y='(ih-1920)/2'[vframed]"
+        )
+
+    # FPS + Premiere/AE post-processing + ASS subtitles (relative subs.ass with cwd=clip_work_dir)
+    post_filters = [f"fps={req.crop.fps}"]
+    post_filters.extend(_build_premiere_filters(req.effects, out_duration))
+    if has_subs:
+        post_filters.append("ass=subs.ass")
+    post_filters.append("format=yuv420p")
+    filter_parts.append(f"[vframed]{','.join(post_filters)}[vout]")
+
+    # Audio chain
+    music_path = _resolve_music_path(req.audio.music_id)
+    if not has_audio:
+        filter_parts.append(f"anullsrc=channel_layout=stereo:sample_rate=44100:d={out_duration:.3f}[asilent]")
+        a_label = "[asilent]"
+
+    voice_out = a_label
+    if kept_segments is not None and has_audio:
+        filter_parts.append(f"{voice_out}asetpts=N/SR/TB[aclean]")
+        voice_out = "[aclean]"
+
+    if req.effects.preset != "clean" and req.effects.voice_enhance and has_audio:
+        filter_parts.append(
+            f"{voice_out}highpass=f=80,acompressor=threshold=-18dB:ratio=2.8:attack=12:release=120:makeup=2[aenh]"
+        )
+        voice_out = "[aenh]"
+
+    if req.audio.loudnorm and has_audio:
+        filter_parts.append(f"{voice_out}loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,asetpts=N/SR/TB[avoice]")
+        voice_out = "[avoice]"
+
+    if req.effects.preset != "clean" and req.effects.fade_transitions and out_duration >= 0.7:
+        afade_out_st = max(0.25, out_duration - 0.24)
+        filter_parts.append(
+            f"{voice_out}afade=t=in:st=0:d=0.18,afade=t=out:st={afade_out_st:.3f}:d=0.24[afaded]"
+        )
+        voice_out = "[afaded]"
+
+    if music_path is not None:
+        filter_parts.append(f"[1:a]volume={req.audio.music_volume:.3f}[amusic]")
+        filter_parts.append(
+            f"{voice_out}[amusic]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+        )
+    else:
+        if voice_out != "[aout]":
+            filter_parts.append(f"{voice_out}acopy[aout]")
+
+    filter_graph = ";".join(filter_parts)
+    (clip_work_dir / "filter.txt").write_text(filter_graph, encoding="utf-8")
+
+    # 5. Execute FFmpeg into temp ASCII out.mp4, then move to output/
+    temp_out = clip_work_dir / "out.mp4"
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-ss",
+        f"{clip_start:.3f}",
+        "-t",
+        f"{clip_dur:.3f}",
+        "-i",
+        str(Path(video_path).resolve()),
+    ]
+    if music_path is not None:
+        cmd.extend(["-stream_loop", "-1", "-i", str(music_path.resolve())])
+
+    cmd.extend(
+        [
+            "-filter_complex",
+            filter_graph,
+            "-map",
+            "[vout]",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+            "out.mp4",
+        ]
+    )
+
+    if progress_cb:
+        progress_cb(25.0, f"{clip.title}: рендер FFmpeg (1080×1920)...")
+
+    ffmpeg_log_path = clip_work_dir / "ffmpeg.log"
+    with ffmpeg_log_path.open("w", encoding="utf-8", errors="replace") as log_f:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(clip_work_dir),
+            stdout=subprocess.PIPE,
+            stderr=log_f,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+
+        if proc.stdout:
+            for line in proc.stdout:
+                m = _OUT_TIME_US_RE.search(line.strip())
+                if m and progress_cb:
+                    done_sec = int(m.group(1)) / 1_000_000.0
+                    pct = min(98.0, 25.0 + (done_sec / out_duration) * 73.0)
+                    progress_cb(pct, f"{clip.title}: рендер FFmpeg ({pct:.0f}%)")
+
+        ret = proc.wait()
+
+    if ret != 0 or not temp_out.is_file():
+        stderr_text = ffmpeg_log_path.read_text(encoding="utf-8", errors="replace") if ffmpeg_log_path.is_file() else ""
+        raise RuntimeError(f"FFmpeg render failed (code {ret}): {stderr_text[-1200:]}")
+
+    safe_title = _sanitize_filename(clip.title)
+    out_filename = f"{job_id[:6]}_{clip_idx:02d}_{safe_title}.mp4"
+    final_path = OUTPUT_DIR / out_filename
+    shutil.move(str(temp_out), str(final_path))
+
+    if progress_cb:
+        progress_cb(100.0, f"{clip.title}: готово!")
+
+    return {
+        "clip_id": clip.id,
+        "title": clip.title,
+        "filename": out_filename,
+        "download_url": f"/api/download/{out_filename}",
+        "duration": round(out_duration, 2),
+        "ass_path": str(ass_path) if has_subs else None,
+    }

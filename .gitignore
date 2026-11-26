@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+Thumbs.db
+uploads/*
+!uploads/.gitkeep
+work/*
+!work/.gitkeep
+output/*
+!output/.gitkeep
