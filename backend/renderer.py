@@ -20,6 +20,37 @@ from .tracker import compute_autotrack_crop_x
 logger = logging.getLogger(__name__)
 
 _OUT_TIME_US_RE = re.compile(r"out_time_us=(\d+)")
+_NVENC_CACHED: Optional[bool] = None
+
+
+def _nvenc_available() -> bool:
+    """Detect whether h264_nvenc GPU encoding works on this machine (cached)."""
+    global _NVENC_CACHED
+    if _NVENC_CACHED is not None:
+        return _NVENC_CACHED
+    try:
+        ffmpeg = find_ffmpeg()
+        proc = subprocess.run(
+            [
+                ffmpeg,
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=640x360:d=0.1:r=30",
+                "-c:v",
+                "h264_nvenc",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            timeout=10,
+        )
+        _NVENC_CACHED = proc.returncode == 0
+    except Exception:
+        _NVENC_CACHED = False
+    return _NVENC_CACHED
 
 
 def probe_video(video_path: str) -> dict:
@@ -466,13 +497,23 @@ def render_clip(
         filter_parts.append(f"{''.join(r_outs)}concat=n={n_r}:v=1:a=0[vramped]")
         v_cur = "[vramped]"
 
+    target_fps = 60 if req.crop.upscale_4k else int(req.crop.fps)
+
     post_filters: list[str] = []
     if req.crop.mirror:
         post_filters.append("hflip")
     if not ramp_segs and abs(speed - 1.0) > 0.01:
         post_filters.append(f"setpts=PTS/{speed:.4f}")
-    post_filters.append(f"fps={req.crop.fps}")
+    post_filters.append(f"fps={target_fps}")
     post_filters.extend(_build_premiere_filters(req.effects, out_duration, clip_work_dir))
+
+    # 4K Ultra Upscale BEFORE libass subtitles/banner so text renders in crisp native 4K
+    if req.crop.upscale_4k:
+        post_filters.append("scale=2160:3840:flags=lanczos+accurate_rnd+full_chroma_int")
+        if req.crop.upscale_sharpness > 0.02:
+            post_filters.append(f"cas=strength={req.crop.upscale_sharpness:.2f}")
+        post_filters.append("unsharp=3:3:0.30:3:3:0.0")
+
     if has_subs:
         post_filters.append("ass=subs.ass")
     if has_banner:
@@ -598,74 +639,157 @@ def render_clip(
 
     # 5. Execute FFmpeg into temp ASCII out.mp4, then move to output/
     temp_out = clip_work_dir / "out.mp4"
-    cmd = [
-        ffmpeg,
-        "-y",
-        "-ss",
-        f"{clip_start:.3f}",
-        "-t",
-        f"{clip_dur:.3f}",
-        "-i",
-        str(Path(video_path).resolve()),
-    ]
-    if music_path is not None:
-        cmd.extend(["-stream_loop", "-1", "-i", str(music_path.resolve())])
-    for sfx_wav, _, _ in active_sfx_inputs:
-        cmd.extend(["-i", str(sfx_wav.resolve())])
-
-    cmd.extend(
-        [
-            "-filter_complex",
-            filter_graph,
-            "-map",
-            "[vout]",
-            "-map",
-            "[aout]",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-crf",
-            "20",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-movflags",
-            "+faststart",
-            "-progress",
-            "pipe:1",
-            "-nostats",
-            "out.mp4",
+    def _build_encode_cmd(use_nvenc: bool) -> list[str]:
+        base = [
+            ffmpeg,
+            "-y",
+            "-ss",
+            f"{clip_start:.3f}",
+            "-t",
+            f"{clip_dur:.3f}",
+            "-i",
+            str(Path(video_path).resolve()),
         ]
-    )
+        if music_path is not None:
+            base.extend(["-stream_loop", "-1", "-i", str(music_path.resolve())])
+        for sfx_wav, _, _ in active_sfx_inputs:
+            base.extend(["-i", str(sfx_wav.resolve())])
 
-    if progress_cb:
-        progress_cb(25.0, f"{clip.title}: рендер FFmpeg (1080×1920)...")
-
-    ffmpeg_log_path = clip_work_dir / "ffmpeg.log"
-    with ffmpeg_log_path.open("w", encoding="utf-8", errors="replace") as log_f:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(clip_work_dir),
-            stdout=subprocess.PIPE,
-            stderr=log_f,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
+        base.extend(
+            [
+                "-filter_complex",
+                filter_graph,
+                "-map",
+                "[vout]",
+                "-map",
+                "[aout]",
+                "-fps_mode",
+                "cfr",
+                "-r",
+                str(target_fps),
+            ]
         )
 
-        if proc.stdout:
-            for line in proc.stdout:
-                m = _OUT_TIME_US_RE.search(line.strip())
-                if m and progress_cb:
-                    done_sec = int(m.group(1)) / 1_000_000.0
-                    pct = min(98.0, 25.0 + (done_sec / out_duration) * 73.0)
-                    progress_cb(pct, f"{clip.title}: рендер FFmpeg ({pct:.0f}%)")
+        if req.crop.upscale_4k:
+            if use_nvenc:
+                base.extend(
+                    [
+                        "-c:v",
+                        "h264_nvenc",
+                        "-preset",
+                        "p5",
+                        "-rc",
+                        "vbr",
+                        "-cq",
+                        "17",
+                        "-b:v",
+                        "28M",
+                        "-maxrate",
+                        "40M",
+                        "-bufsize",
+                        "80M",
+                        "-profile:v",
+                        "high",
+                        "-level",
+                        "5.2",
+                        "-spatial_aq",
+                        "1",
+                        "-temporal_aq",
+                        "1",
+                        "-color_primaries",
+                        "bt709",
+                        "-color_trc",
+                        "bt709",
+                        "-colorspace",
+                        "bt709",
+                    ]
+                )
+            else:
+                base.extend(
+                    [
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "fast",
+                        "-crf",
+                        "16",
+                        "-profile:v",
+                        "high",
+                        "-level",
+                        "5.2",
+                        "-maxrate",
+                        "40M",
+                        "-bufsize",
+                        "80M",
+                        "-color_primaries",
+                        "bt709",
+                        "-color_trc",
+                        "bt709",
+                        "-colorspace",
+                        "bt709",
+                    ]
+                )
+            audio_br = "256k"
+        else:
+            base.extend(["-c:v", "libx264", "-preset", "fast", "-crf", "20"])
+            audio_br = "192k"
 
-        ret = proc.wait()
+        base.extend(
+            [
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                audio_br,
+                "-movflags",
+                "+faststart",
+                "-progress",
+                "pipe:1",
+                "-nostats",
+                "out.mp4",
+            ]
+        )
+        return base
+
+    def _run_encode(cmd_args: list[str], mode_str: str) -> int:
+        if progress_cb:
+            progress_cb(25.0, f"{clip.title}: {mode_str}...")
+        with ffmpeg_log_path.open("w", encoding="utf-8", errors="replace") as log_f:
+            proc = subprocess.Popen(
+                cmd_args,
+                cwd=str(clip_work_dir),
+                stdout=subprocess.PIPE,
+                stderr=log_f,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if proc.stdout:
+                for line in proc.stdout:
+                    m = _OUT_TIME_US_RE.search(line.strip())
+                    if m and progress_cb:
+                        done_sec = int(m.group(1)) / 1_000_000.0
+                        pct = min(98.0, 25.0 + (done_sec / out_duration) * 73.0)
+                        progress_cb(pct, f"{clip.title}: {mode_str} ({pct:.0f}%)")
+            return proc.wait()
+
+    ffmpeg_log_path = clip_work_dir / "ffmpeg.log"
+    use_gpu = bool(req.crop.upscale_4k and _nvenc_available())
+    render_label = (
+        f"рендер 4K Ultra 2160×3840 60 FPS ({'GPU NVENC' if use_gpu else 'CPU'})"
+        if req.crop.upscale_4k
+        else f"рендер FFmpeg (1080×1920 {target_fps} FPS)"
+    )
+
+    ret = _run_encode(_build_encode_cmd(use_gpu), render_label)
+    if (ret != 0 or not temp_out.is_file()) and use_gpu:
+        logger.warning("NVENC 4K encode failed (code %s); retrying with libx264 CPU fallback", ret)
+        temp_out.unlink(missing_ok=True)
+        ret = _run_encode(
+            _build_encode_cmd(False),
+            "рендер 4K Ultra 2160×3840 60 FPS (CPU fallback)",
+        )
 
     if ret != 0 or not temp_out.is_file():
         stderr_text = ffmpeg_log_path.read_text(encoding="utf-8", errors="replace") if ffmpeg_log_path.is_file() else ""

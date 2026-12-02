@@ -53,6 +53,8 @@ const state = {
     zoom: 1.0,
     mirror: false,
     fps: 30,
+    upscale_4k: false,
+    upscale_sharpness: 0.45,
   },
   silence: {
     enabled: true,
@@ -288,6 +290,17 @@ function syncInspectorFromState() {
   $('cropZoom').value = String(state.crop.zoom);
   $('cropZoomVal').textContent = state.crop.zoom.toFixed(2);
   $('cropMirror').checked = state.crop.mirror;
+  $('cropUpscale4k').checked = Boolean(state.crop.upscale_4k);
+  $('cropUpscaleSharp').value = String(state.crop.upscale_sharpness ?? 0.45);
+  $('cropUpscaleSharpVal').textContent = Number(state.crop.upscale_sharpness ?? 0.45).toFixed(2);
+  $('upscaleSharpRow').classList.toggle('hidden', !state.crop.upscale_4k);
+  if (state.crop.upscale_4k) state.crop.fps = 60;
+
+  document.querySelectorAll('#cropFpsGroup .seg-btn').forEach((btn) => {
+    const is30 = btn.dataset.val === '30';
+    btn.disabled = Boolean(state.crop.upscale_4k && is30);
+    btn.classList.toggle('active', Number(btn.dataset.val) === Number(state.crop.fps));
+  });
 
   $('fxSmartZoom').checked = state.effects.smart_zoom;
   $('fxSpeedRamp').value = state.effects.speed_ramp;
@@ -1153,7 +1166,22 @@ function setupStudioControls() {
     player.applyCropPreview();
   });
   setupSegmented('cropFpsGroup', (val) => {
+    if (state.crop.upscale_4k && Number(val) !== 60) {
+      syncInspectorFromState();
+      return;
+    }
     state.crop.fps = Number(val);
+  });
+  $('cropUpscale4k').addEventListener('change', (e) => {
+    pushHistory();
+    state.crop.upscale_4k = e.target.checked;
+    if (state.crop.upscale_4k) state.crop.fps = 60;
+    syncInspectorFromState();
+  });
+  $('cropUpscaleSharp').addEventListener('input', (e) => {
+    const v = Number(e.target.value);
+    state.crop.upscale_sharpness = v;
+    $('cropUpscaleSharpVal').textContent = v.toFixed(2);
   });
 
   // CapCut Speed, Filter, Top Banner & Safe Zone

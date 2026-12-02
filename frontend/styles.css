@@ -1397,3 +1397,28 @@ textarea#fxBannerText {
   cursor: pointer;
   font-weight: 700;
 }
+
+/* 4K Ultra 60 FPS Upscale Highlight Box */
+.upscale-4k-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(0, 229, 255, 0.08), rgba(168, 85, 247, 0.10));
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+
+.upscale-4k-box .checkbox-inline span {
+  font-weight: 700;
+  color: #e0f2fe;
+}
+
+.upscale-4k-hint {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.segmented .seg-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}

@@ -57,7 +57,7 @@ class SubtitleStyle(BaseModel):
 
 
 class CropSettings(BaseModel):
-    """Vertical 9:16 framing, zoom/pan, mirror, and output framerate settings."""
+    """Vertical 9:16 framing, zoom/pan, mirror, 4K upscale, and output framerate settings."""
 
     mode: Literal["center", "autotrack", "blur_bg", "fit_black", "split_top", "zoom_pan"] = "center"
     x_offset: float = Field(default=0.0, ge=-1.0, le=1.0)
@@ -65,6 +65,8 @@ class CropSettings(BaseModel):
     zoom: float = Field(default=1.0, ge=1.0, le=2.5)
     mirror: bool = False
     fps: Literal[30, 60] = 30
+    upscale_4k: bool = False
+    upscale_sharpness: float = Field(default=0.45, ge=0.0, le=1.0)
 
 
 class SilenceSettings(BaseModel):
