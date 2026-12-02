@@ -66,7 +66,7 @@ class CropSettings(BaseModel):
     mirror: bool = False
     fps: Literal[30, 60] = 30
     upscale_4k: bool = False
-    upscale_sharpness: float = Field(default=0.45, ge=0.0, le=1.0)
+    upscale_sharpness: float = Field(default=0.35, ge=0.0, le=1.0)
 
 
 class SilenceSettings(BaseModel):

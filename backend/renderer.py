@@ -252,6 +252,8 @@ def _build_premiere_filters(
     effects: EditEffectsSettings,
     out_duration: float,
     clip_work_dir: Path,
+    *,
+    skip_sharpen: bool = False,
 ) -> list[str]:
     """Build Premiere Pro / After Effects / CapCut style post-processing video filters."""
     filters: list[str] = []
@@ -269,7 +271,7 @@ def _build_premiere_filters(
             )
         if effects.color_grade:
             filters.append(_build_color_grade_filter(effects.preset))
-        if effects.sharpen and effects.lumetri.sharpness <= 0.02:
+        if not skip_sharpen and effects.sharpen and effects.lumetri.sharpness <= 0.02:
             filters.append("cas=strength=0.35")
         if effects.vignette and effects.lumetri.vignette_strength <= 0.02:
             filters.append("vignette=PI/10")
@@ -439,21 +441,30 @@ def render_clip(
         v_label = "[0:v]"
         a_label = "[0:a]" if has_audio else ""
 
+    safe_4k_cas = round(float(req.crop.upscale_sharpness) * 0.45, 2)
+
     # 9:16 Vertical Framing (6 CapCut modes)
     if mode == "blur_bg":
         filter_parts.append(f"{v_label}split=2[vbg_src][vfg_src]")
         filter_parts.append(
             "[vbg_src]scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,boxblur=30:6,eq=brightness=-0.11:saturation=1.12[vbg]"
+            "crop=1080:1920,boxblur=30:6,eq=brightness=-0.11:saturation=1.12,"
+            "gradfun=strength=1.5:radius=16[vbg]"
         )
+        fg_sharp = ""
+        if req.crop.upscale_4k and safe_4k_cas > 0.02:
+            fg_sharp = f",cas=strength={safe_4k_cas:.2f}"
+        elif req.effects.preset != "clean" and req.effects.sharpen:
+            fg_sharp = ",cas=strength=0.30"
+
         if req.effects.preset != "clean" and req.effects.blur_frame_border:
             filter_parts.append(
-                "[vfg_src]scale=1044:1880:force_original_aspect_ratio=decrease,"
+                f"[vfg_src]scale=1044:1880:force_original_aspect_ratio=decrease{fg_sharp},"
                 "pad=iw+8:ih+8:4:4:color=white@0.22[vfg]"
             )
         else:
             filter_parts.append(
-                "[vfg_src]scale=1080:1920:force_original_aspect_ratio=decrease[vfg]"
+                f"[vfg_src]scale=1080:1920:force_original_aspect_ratio=decrease{fg_sharp}[vfg]"
             )
         filter_parts.append("[vbg][vfg]overlay=(W-w)/2:(H-h)/2[vframed]")
     elif mode == "fit_black":
@@ -505,14 +516,20 @@ def render_clip(
     if not ramp_segs and abs(speed - 1.0) > 0.01:
         post_filters.append(f"setpts=PTS/{speed:.4f}")
     post_filters.append(f"fps={target_fps}")
-    post_filters.extend(_build_premiere_filters(req.effects, out_duration, clip_work_dir))
+    post_filters.extend(
+        _build_premiere_filters(
+            req.effects,
+            out_duration,
+            clip_work_dir,
+            skip_sharpen=(req.crop.upscale_4k or mode == "blur_bg"),
+        )
+    )
 
     # 4K Ultra Upscale BEFORE libass subtitles/banner so text renders in crisp native 4K
     if req.crop.upscale_4k:
         post_filters.append("scale=2160:3840:flags=lanczos+accurate_rnd+full_chroma_int")
-        if req.crop.upscale_sharpness > 0.02:
-            post_filters.append(f"cas=strength={req.crop.upscale_sharpness:.2f}")
-        post_filters.append("unsharp=3:3:0.30:3:3:0.0")
+        if mode != "blur_bg" and safe_4k_cas > 0.02:
+            post_filters.append(f"cas=strength={safe_4k_cas:.2f}")
 
     if has_subs:
         post_filters.append("ass=subs.ass")

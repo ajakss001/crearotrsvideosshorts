@@ -54,7 +54,7 @@ const state = {
     mirror: false,
     fps: 30,
     upscale_4k: false,
-    upscale_sharpness: 0.45,
+    upscale_sharpness: 0.35,
   },
   silence: {
     enabled: true,
@@ -291,8 +291,8 @@ function syncInspectorFromState() {
   $('cropZoomVal').textContent = state.crop.zoom.toFixed(2);
   $('cropMirror').checked = state.crop.mirror;
   $('cropUpscale4k').checked = Boolean(state.crop.upscale_4k);
-  $('cropUpscaleSharp').value = String(state.crop.upscale_sharpness ?? 0.45);
-  $('cropUpscaleSharpVal').textContent = Number(state.crop.upscale_sharpness ?? 0.45).toFixed(2);
+  $('cropUpscaleSharp').value = String(state.crop.upscale_sharpness ?? 0.35);
+  $('cropUpscaleSharpVal').textContent = Number(state.crop.upscale_sharpness ?? 0.35).toFixed(2);
   $('upscaleSharpRow').classList.toggle('hidden', !state.crop.upscale_4k);
   if (state.crop.upscale_4k) state.crop.fps = 60;
 
