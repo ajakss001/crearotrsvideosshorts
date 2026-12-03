@@ -254,6 +254,7 @@ def _build_premiere_filters(
     clip_work_dir: Path,
     *,
     skip_sharpen: bool = False,
+    allow_motion_zoom: bool = True,
 ) -> list[str]:
     """Build Premiere Pro / After Effects / CapCut style post-processing video filters."""
     filters: list[str] = []
@@ -263,7 +264,7 @@ def _build_premiere_filters(
                 "scale=w='trunc(iw*(1+0.11*pow(sin(PI*mod(t,4.0)/4.0),2))/2)*2':h=-2:eval=frame,"
                 "crop=1080:1920:(iw-1080)/2:(ih-1920)/2"
             )
-        elif effects.motion_zoom:
+        elif allow_motion_zoom and effects.motion_zoom:
             dur_expr = f"{max(1.0, out_duration):.3f}"
             filters.append(
                 f"scale=w='trunc(iw*(1+0.055*min(1,t/{dur_expr}))/2)*2':h=-2:eval=frame,"
@@ -509,19 +510,24 @@ def render_clip(
         v_cur = "[vramped]"
 
     target_fps = 60 if req.crop.upscale_4k else int(req.crop.fps)
+    src_fps = float(meta.get("fps") or 30.0)
 
     post_filters: list[str] = []
     if req.crop.mirror:
         post_filters.append("hflip")
     if not ramp_segs and abs(speed - 1.0) > 0.01:
         post_filters.append(f"setpts=PTS/{speed:.4f}")
-    post_filters.append(f"fps={target_fps}")
+    if target_fps == 60 and src_fps < 55.0:
+        post_filters.append("framerate=fps=60:interp_start=0:interp_end=255:scene=8.2")
+    else:
+        post_filters.append(f"fps={target_fps}:round=near")
     post_filters.extend(
         _build_premiere_filters(
             req.effects,
             out_duration,
             clip_work_dir,
             skip_sharpen=(req.crop.upscale_4k or mode == "blur_bg"),
+            allow_motion_zoom=(mode != "blur_bg"),
         )
     )
 
@@ -535,6 +541,7 @@ def render_clip(
         post_filters.append("ass=subs.ass")
     if has_banner:
         post_filters.append("ass=banner.ass")
+    post_filters.append(f"setpts=N/({target_fps}*TB)")
     post_filters.append("format=yuv420p")
     filter_parts.append(f"{v_cur}{','.join(post_filters)}[vout]")
 
@@ -672,6 +679,7 @@ def render_clip(
         for sfx_wav, _, _ in active_sfx_inputs:
             base.extend(["-i", str(sfx_wav.resolve())])
 
+        gop = target_fps * 2
         base.extend(
             [
                 "-filter_complex",
@@ -684,6 +692,8 @@ def render_clip(
                 "cfr",
                 "-r",
                 str(target_fps),
+                "-video_track_timescale",
+                str(target_fps * 1000),
             ]
         )
 
@@ -696,13 +706,17 @@ def render_clip(
                         "-preset",
                         "p5",
                         "-cq",
-                        "17",
+                        "18",
                         "-b:v",
-                        "28M",
+                        "18M",
                         "-maxrate",
-                        "40M",
+                        "24M",
                         "-bufsize",
-                        "80M",
+                        "36M",
+                        "-g",
+                        str(gop),
+                        "-bf",
+                        "2",
                         "-profile:v",
                         "high",
                         "-color_primaries",
@@ -721,15 +735,21 @@ def render_clip(
                         "-preset",
                         "fast",
                         "-crf",
-                        "16",
+                        "17",
+                        "-maxrate",
+                        "24M",
+                        "-bufsize",
+                        "36M",
+                        "-g",
+                        str(gop),
+                        "-keyint_min",
+                        str(gop),
+                        "-sc_threshold",
+                        "0",
+                        "-bf",
+                        "2",
                         "-profile:v",
                         "high",
-                        "-level",
-                        "5.2",
-                        "-maxrate",
-                        "40M",
-                        "-bufsize",
-                        "80M",
                         "-color_primaries",
                         "bt709",
                         "-color_trc",
@@ -740,7 +760,20 @@ def render_clip(
                 )
             audio_br = "256k"
         else:
-            base.extend(["-c:v", "libx264", "-preset", "fast", "-crf", "20"])
+            base.extend(
+                [
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "fast",
+                    "-crf",
+                    "20",
+                    "-g",
+                    str(gop),
+                    "-bf",
+                    "2",
+                ]
+            )
             audio_br = "192k"
 
         base.extend(
