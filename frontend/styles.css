@@ -1759,3 +1759,79 @@ input[type="range"] {
 .subtitle-overlay-box:hover {
   outline: 1.5px dashed rgba(245, 245, 247, 0.8);
 }
+
+/* ============================================================
+   AAA Aspect Ratio Preview (16:9 & 2.39:1 Letterbox) + Trailer Box
+   ============================================================ */
+.preview-frame.aspect-16-9,
+.preview-frame.aspect-239-1 {
+  width: min(100%, 720px) !important;
+  height: auto !important;
+  aspect-ratio: 16 / 9 !important;
+  max-height: 440px;
+}
+
+.preview-frame.aspect-239-1::before,
+.preview-frame.aspect-239-1::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 12.8%;
+  background: #000000;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.preview-frame.aspect-239-1::before {
+  top: 0;
+}
+
+.preview-frame.aspect-239-1::after {
+  bottom: 0;
+}
+
+.trailer-box {
+  background: #141417;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  padding: 10px;
+  margin-top: 6px;
+}
+
+.banner-overlay.style-cinema_glass {
+  background: rgba(16, 16, 20, 0.72);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f5f5f7;
+}
+
+.banner-overlay.style-neon_glow {
+  background: transparent;
+  color: #ffffff;
+  text-shadow: 0 0 10px rgba(255, 229, 0, 0.9), 0 0 22px rgba(255, 229, 0, 0.55);
+}
+
+@keyframes scFadeZoom {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes scPopIn {
+  0% { opacity: 0; filter: blur(3px); }
+  65% { opacity: 1; filter: blur(0); }
+  100% { opacity: 1; }
+}
+@keyframes scSlideUp {
+  from { opacity: 0; margin-top: 22px; }
+  to { opacity: 1; margin-top: 0; }
+}
+@keyframes scGlitchIn {
+  0% { opacity: 0.2; filter: blur(4px); margin-left: 8px; }
+  35% { opacity: 0.9; filter: blur(1px); margin-left: -6px; }
+  70% { filter: blur(2px); margin-left: 4px; }
+  100% { opacity: 1; filter: blur(0); margin-left: 0; }
+}
+.banner-overlay.anim-fade_zoom { animation: scFadeZoom 0.55s ease-out; }
+.banner-overlay.anim-pop_in { animation: scPopIn 0.32s cubic-bezier(0.22, 1.35, 0.36, 1); }
+.banner-overlay.anim-slide_up { animation: scSlideUp 0.32s ease-out; }
+.banner-overlay.anim-glitch_in { animation: scGlitchIn 0.28s steps(3); }

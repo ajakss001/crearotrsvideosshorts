@@ -276,7 +276,9 @@ export class StudioPlayer {
     bgBlurVideo.classList.remove('mode-split-top', 'mode-streamer-cam');
     bgBlurVideo.classList.add('hidden');
     autotrackGuide.classList.add('hidden');
-    previewFrame.classList.remove('draggable');
+    previewFrame.classList.remove('draggable', 'aspect-9-16', 'aspect-16-9', 'aspect-239-1');
+    const aspect = crop.aspect_ratio || '9:16';
+    previewFrame.classList.add(aspect === '16:9' ? 'aspect-16-9' : aspect === '2.39:1' ? 'aspect-239-1' : 'aspect-9-16');
     if (splitDividerHandle) splitDividerHandle.classList.add('hidden');
 
     // Reset panes and video inline geometry used by streamer_layout
@@ -400,29 +402,58 @@ export class StudioPlayer {
     mainVideo.muted = vol <= 0.005;
     mainVideo.volume = Math.max(0, Math.min(1, vol));
 
-    // Free-positioned Banner preview matching ASS output 1-to-1
+    // Free-positioned CapCut Banner preview (font, letter-spacing, scale, stroke, color, animation)
     if (bannerOverlay) {
-      const bText = (effects?.banner_text || '').trim();
-      if (bText) {
+      const rawText = (effects?.banner_text || '').trim();
+      if (rawText) {
+        const bText = effects?.banner_uppercase ? rawText.toUpperCase() : rawText;
         const previewH = previewFrame.clientHeight || 640;
+        const isWide = aspect === '16:9' || aspect === '2.39:1';
+        const designH = isWide ? 1080 : 1920;
         const widthPct = effects?.banner_width_pct ?? 0.86;
         let bFont = effects?.banner_font_size ?? 44;
+        if (isWide) bFont = Math.max(22, Math.round(bFont * (1080 / 1920) * 1.25));
         if (effects?.banner_auto_fit) {
-          const estLines = Math.ceil((bText.length * bFont * 0.58) / Math.max(320, 1080 * widthPct));
+          const baseCanvasW = isWide ? 1920 : 1080;
+          const estLines = Math.ceil((bText.length * bFont * 0.58) / Math.max(320, baseCanvasW * widthPct));
           if (estLines > 3) bFont = Math.max(22, Math.round(bFont * (3.2 / estLines)));
         }
-        const scaledPx = Math.max(10, Math.round((bFont / 1920) * previewH));
+        const scaleMult = Math.max(0.5, Math.min(2.0, (effects?.banner_scale_pct ?? 100) / 100));
+        const scaledPx = Math.max(10, Math.round((bFont / designH) * previewH));
         const bx = (effects?.banner_x_pct ?? 0.5) * 100;
         const by = (effects?.banner_y_pct ?? 0.14) * 100;
         const brot = effects?.banner_rotation ?? 0;
+        const bAnim = effects?.banner_animation || 'fade_zoom';
+        const bStyle = effects?.banner_style || 'white_box';
+        const bSpacing = Number(effects?.banner_letter_spacing || 0);
 
-        bannerOverlay.className = `banner-overlay draggable-overlay style-${effects.banner_style || 'white_box'}`;
+        bannerOverlay.className = `banner-overlay draggable-overlay style-${bStyle} anim-${bAnim}`;
         bannerOverlay.style.left = `${bx.toFixed(2)}%`;
         bannerOverlay.style.top = `${by.toFixed(2)}%`;
         bannerOverlay.style.width = `${(widthPct * 100).toFixed(1)}%`;
-        bannerOverlay.style.transform = `translate(-50%, -50%) rotate(${brot}deg)`;
+        bannerOverlay.style.transform = `translate(-50%, -50%) rotate(${brot}deg) scale(${scaleMult.toFixed(2)})`;
+        bannerOverlay.style.fontFamily = `"${effects?.banner_font || 'Montserrat ExtraBold'}", "Segoe UI", sans-serif`;
         bannerOverlay.style.fontSize = `${scaledPx}px`;
-        bannerOverlay.innerHTML = `${bText.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}<span class="overlay-resize-handle" data-resize-target="banner" title="Потяните для масштаба"></span>`;
+        bannerOverlay.style.letterSpacing = `${(bSpacing * 0.55).toFixed(1)}px`;
+
+        if (bStyle === 'clean_text' || bStyle === 'cinema_glass' || bStyle === 'neon_glow') {
+          bannerOverlay.style.color = effects?.banner_color || '#FFFFFF';
+        } else {
+          bannerOverlay.style.color = '';
+        }
+
+        if (bStyle === 'clean_text') {
+          const sw = Number(effects?.banner_stroke_width ?? 4);
+          const sc = effects?.banner_stroke_color || '#000000';
+          bannerOverlay.style.webkitTextStroke = sw > 0 ? `${Math.max(0.5, sw * 0.28).toFixed(1)}px ${sc}` : '0px';
+          bannerOverlay.style.textShadow = effects?.banner_shadow === false ? 'none' : '0 2px 6px #000, 0 0 4px #000';
+        } else {
+          bannerOverlay.style.webkitTextStroke = '';
+          bannerOverlay.style.textShadow = '';
+        }
+
+        const esc = bText.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        bannerOverlay.innerHTML = `${esc}<span class="overlay-resize-handle" data-resize-target="banner" title="Потяните для масштаба"></span>`;
       } else {
         bannerOverlay.className = 'banner-overlay hidden';
         bannerOverlay.innerHTML = '';

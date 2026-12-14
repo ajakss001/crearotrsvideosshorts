@@ -39,7 +39,7 @@ from .models import (
     StreamerPreviewRequest,
     TranscribeRequest,
 )
-from .renderer import probe_video, render_clip
+from .renderer import probe_video, render_clip, render_trailer
 from .sfx import SFX_CATALOG, detect_music_beats, ensure_sfx_file, extract_waveform_peaks
 from .tracker import compute_streamer_switch_intervals
 from .transcriber import is_cuda_available, transcribe_video
@@ -640,6 +640,28 @@ def start_render(req: RenderRequest) -> dict[str, str]:
 
     def _worker() -> None:
         try:
+            if req.trailer.merge_clips:
+                def on_trailer_progress(pct: float, msg: str) -> None:
+                    _update_job(job_id, stage="rendering", progress=pct, message=msg)
+
+                trailer_info = render_trailer(
+                    job_id=job_id,
+                    clips=selected_clips,
+                    video_path=proj["video_path"],
+                    meta=proj,
+                    req=req,
+                    progress_cb=on_trailer_progress,
+                )
+                _update_job(
+                    job_id,
+                    status="done",
+                    stage="done",
+                    progress=100.0,
+                    message=f"AAA-трейлер готов: {trailer_info['filename']}",
+                    result={"outputs": [trailer_info]},
+                )
+                return
+
             outputs: list[dict] = []
             total = len(selected_clips)
             for idx, clip in enumerate(selected_clips, start=1):

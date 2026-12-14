@@ -106,7 +106,10 @@ export function renderLiveSubtitles(overlayEl, previewEl, words, currentTime, st
 
   const vp = style.viral_preset || 'default';
   const fontFamily = vp === 'mrbeast' ? 'Impact' : (vp === 'hormozi' ? 'Montserrat ExtraBold' : style.font_name);
-  const scaledPx = Math.max(11, Math.round((baseFont / 1920) * previewH));
+  const isWide = previewEl.classList.contains('aspect-16-9') || previewEl.classList.contains('aspect-239-1');
+  const designBaseH = isWide ? 1080 : 1920;
+  const scaledBase = isWide ? Math.max(24, Math.round(baseFont * (1080 / 1920) * 1.25)) : baseFont;
+  const scaledPx = Math.max(11, Math.round((scaledBase / designBaseH) * previewH));
 
   overlayEl.className = `subtitle-overlay draggable-overlay preset-${vp}`;
   overlayEl.style.left = `${(xPct * 100).toFixed(2)}%`;
@@ -115,6 +118,7 @@ export function renderLiveSubtitles(overlayEl, previewEl, words, currentTime, st
   overlayEl.style.transform = `translate(-50%, -50%) rotate(${rot}deg)`;
   overlayEl.style.fontFamily = `"${fontFamily}", "Arial Black", sans-serif`;
   overlayEl.style.fontSize = `${scaledPx}px`;
+  overlayEl.style.letterSpacing = `${Number(style.letter_spacing || 0)}px`;
   overlayEl.style.maxWidth = `${previewW * 0.96}px`;
 
   const forceUpper = vp === 'hormozi' || vp === 'mrbeast';

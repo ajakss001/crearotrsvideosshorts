@@ -47,8 +47,11 @@ const state = {
     auto_emoji: false,
     apply_scope: 'all',
     segment_overrides: [],
+    letter_spacing: 0,
+    text_animation: 'pop',
   },
   crop: {
+    aspect_ratio: '9:16',
     mode: 'autotrack',
     x_offset: 0.0,
     y_offset: 0.0,
@@ -97,6 +100,15 @@ const state = {
     capcut_filter: 'none',
     banner_text: '',
     banner_style: 'white_box',
+    banner_font: 'Montserrat ExtraBold',
+    banner_animation: 'fade_zoom',
+    banner_color: '#FFFFFF',
+    banner_stroke_color: '#000000',
+    banner_stroke_width: 4,
+    banner_letter_spacing: 0,
+    banner_scale_pct: 100,
+    banner_uppercase: false,
+    banner_shadow: true,
     banner_x_pct: 0.5,
     banner_y_pct: 0.14,
     banner_width_pct: 0.86,
@@ -114,6 +126,14 @@ const state = {
       lut_id: null,
     },
     sfx_markers: [],
+  },
+  trailer: {
+    merge_clips: false,
+    transition: 'dip_black',
+    transition_duration: 0.35,
+    beat_sync: false,
+    intro_title: '',
+    outro_title: '',
   },
 };
 
@@ -348,6 +368,32 @@ function syncInspectorFromState() {
   $('fxHookVfx').value = state.effects.hook_vfx;
   $('fxBannerText').value = state.effects.banner_text;
   $('fxBannerStyle').value = state.effects.banner_style;
+  $('fxBannerFont').value = state.effects.banner_font;
+  $('fxBannerAnim').value = state.effects.banner_animation;
+  $('fxBannerColor').value = state.effects.banner_color;
+  $('fxBannerStrokeColor').value = state.effects.banner_stroke_color;
+  $('fxBannerStrokeW').value = String(state.effects.banner_stroke_width);
+  $('bannerStrokeWVal').textContent = String(state.effects.banner_stroke_width);
+  $('fxBannerScale').value = String(state.effects.banner_scale_pct);
+  $('bannerScaleVal').textContent = String(state.effects.banner_scale_pct);
+  $('fxBannerSpacing').value = String(state.effects.banner_letter_spacing);
+  $('bannerSpacingVal').textContent = String(state.effects.banner_letter_spacing);
+  $('fxBannerUpper').checked = Boolean(state.effects.banner_uppercase);
+  $('fxBannerShadow').checked = Boolean(state.effects.banner_shadow);
+  $('subSpacing').value = String(state.subtitleStyle.letter_spacing);
+  $('subSpacingVal').textContent = String(state.subtitleStyle.letter_spacing);
+  $('subTextAnim').value = state.subtitleStyle.text_animation;
+  $('trailerMerge').checked = Boolean(state.trailer.merge_clips);
+  $('trailerSettingsBox').classList.toggle('hidden', !state.trailer.merge_clips);
+  $('trailerTransition').value = state.trailer.transition;
+  $('trailerTransDur').value = String(state.trailer.transition_duration);
+  $('trailerTransDurVal').textContent = Number(state.trailer.transition_duration).toFixed(2);
+  $('trailerBeatSync').checked = Boolean(state.trailer.beat_sync);
+  $('trailerIntroTitle').value = state.trailer.intro_title;
+  $('trailerOutroTitle').value = state.trailer.outro_title;
+  document.querySelectorAll('#aspectRatioGroup .seg-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.val === state.crop.aspect_ratio);
+  });
   $('fxBannerSize').value = String(state.effects.banner_font_size);
   $('bannerSizeVal').textContent = String(state.effects.banner_font_size);
   $('fxBannerWidth').value = String(Math.round(state.effects.banner_width_pct * 100));
@@ -1156,6 +1202,13 @@ function setupStudioControls() {
   $('subFont').addEventListener('change', (e) => {
     state.subtitleStyle.font_name = e.target.value;
   });
+  $('subTextAnim').addEventListener('change', (e) => {
+    state.subtitleStyle.text_animation = e.target.value;
+  });
+  $('subSpacing').addEventListener('input', (e) => {
+    state.subtitleStyle.letter_spacing = Number(e.target.value);
+    $('subSpacingVal').textContent = e.target.value;
+  });
   $('subSize').addEventListener('input', (e) => {
     state.subtitleStyle.font_size = Number(e.target.value);
     $('subSizeVal').textContent = e.target.value;
@@ -1202,7 +1255,32 @@ function setupStudioControls() {
     });
   });
 
-  // Crop, Zoom, Pan, Mirror & FPS
+  // Crop, Aspect Ratio, Trailer Assembly, Zoom, Pan, Mirror & FPS
+  setupSegmented('aspectRatioGroup', (val) => {
+    state.crop.aspect_ratio = val;
+    syncInspectorFromState();
+  });
+  $('trailerMerge').addEventListener('change', (e) => {
+    state.trailer.merge_clips = e.target.checked;
+    $('trailerSettingsBox').classList.toggle('hidden', !e.target.checked);
+    $('btnRenderClips').textContent = e.target.checked ? '🎬 Собрать AAA Трейлер' : '⚡ Сгенерировать клипы';
+  });
+  $('trailerTransition').addEventListener('change', (e) => {
+    state.trailer.transition = e.target.value;
+  });
+  $('trailerTransDur').addEventListener('input', (e) => {
+    state.trailer.transition_duration = Number(e.target.value);
+    $('trailerTransDurVal').textContent = Number(e.target.value).toFixed(2);
+  });
+  $('trailerBeatSync').addEventListener('change', (e) => {
+    state.trailer.beat_sync = e.target.checked;
+  });
+  $('trailerIntroTitle').addEventListener('input', (e) => {
+    state.trailer.intro_title = e.target.value;
+  });
+  $('trailerOutroTitle').addEventListener('input', (e) => {
+    state.trailer.outro_title = e.target.value;
+  });
   setupSegmented('cropModeGroup', (val) => {
     state.crop.mode = val;
     syncInspectorFromState();
@@ -1331,6 +1409,62 @@ function setupStudioControls() {
     state.effects.banner_style = e.target.value;
     player.applyCropPreview();
   });
+  $('fxBannerFont').addEventListener('change', (e) => {
+    state.effects.banner_font = e.target.value;
+    player.applyCropPreview();
+  });
+  $('fxBannerAnim').addEventListener('change', (e) => {
+    state.effects.banner_animation = e.target.value;
+    player.applyCropPreview();
+  });
+  $('fxBannerColor').addEventListener('input', (e) => {
+    state.effects.banner_color = e.target.value;
+    player.applyCropPreview();
+  });
+  $('fxBannerStrokeColor').addEventListener('input', (e) => {
+    state.effects.banner_stroke_color = e.target.value;
+    player.applyCropPreview();
+  });
+  $('fxBannerStrokeW').addEventListener('input', (e) => {
+    state.effects.banner_stroke_width = Number(e.target.value);
+    $('bannerStrokeWVal').textContent = e.target.value;
+    player.applyCropPreview();
+  });
+  $('fxBannerScale').addEventListener('input', (e) => {
+    state.effects.banner_scale_pct = Number(e.target.value);
+    $('bannerScaleVal').textContent = e.target.value;
+    player.applyCropPreview();
+  });
+  $('fxBannerSpacing').addEventListener('input', (e) => {
+    state.effects.banner_letter_spacing = Number(e.target.value);
+    $('bannerSpacingVal').textContent = e.target.value;
+    player.applyCropPreview();
+  });
+  $('fxBannerUpper').addEventListener('change', (e) => {
+    state.effects.banner_uppercase = e.target.checked;
+    player.applyCropPreview();
+  });
+  $('fxBannerShadow').addEventListener('change', (e) => {
+    state.effects.banner_shadow = e.target.checked;
+    player.applyCropPreview();
+  });
+  $('btnPreviewTextAnim')?.addEventListener('click', () => {
+    const el = $('bannerOverlay');
+    const txt = (state.effects.banner_text || '').trim();
+    if (!el || !txt) return;
+    player.applyCropPreview();
+    if (state.effects.banner_animation === 'typewriter') {
+      const full = state.effects.banner_uppercase ? txt.toUpperCase() : txt;
+      let i = 0;
+      clearInterval(window._twTimer);
+      window._twTimer = setInterval(() => {
+        i++;
+        const slice = full.slice(0, i).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        el.innerHTML = `${slice}<span class="overlay-resize-handle" data-resize-target="banner"></span>`;
+        if (i >= full.length) clearInterval(window._twTimer);
+      }, 38);
+    }
+  });
   $('fxBannerAutoFit').addEventListener('change', (e) => {
     state.effects.banner_auto_fit = e.target.checked;
     player.applyCropPreview();
@@ -1440,6 +1574,7 @@ function setupStudioControls() {
         silence: state.silence,
         audio: state.audio,
         effects: state.effects,
+        trailer: state.trailer,
       });
 
       const res = await subscribeJobEvents(jobId, (ev) => {

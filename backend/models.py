@@ -54,6 +54,8 @@ class SubtitleStyle(BaseModel):
     auto_emoji: bool = False
     apply_scope: Literal["all", "segment"] = "all"
     segment_overrides: list[SubtitleSegmentOverride] = Field(default_factory=list)
+    letter_spacing: int = Field(default=0, ge=-2, le=20)
+    text_animation: Literal["pop", "typewriter", "fade_up", "none"] = "pop"
 
 
 class NormRect(BaseModel):
@@ -78,8 +80,9 @@ class StreamerLayoutSettings(BaseModel):
 
 
 class CropSettings(BaseModel):
-    """Vertical 9:16 framing, zoom/pan, mirror, 4K upscale, and output framerate settings."""
+    """Framing, aspect ratio (9:16, 16:9, 2.39:1), zoom/pan, mirror, 4K upscale, and output framerate settings."""
 
+    aspect_ratio: Literal["9:16", "16:9", "2.39:1"] = "9:16"
     mode: Literal[
         "center", "autotrack", "blur_bg", "fit_black", "split_top", "zoom_pan", "streamer_layout"
     ] = "center"
@@ -161,7 +164,18 @@ class EditEffectsSettings(BaseModel):
     hook_vfx: Literal["none", "camera_shake", "white_flash", "glitch_rgb", "zoom_blur"] = "none"
     capcut_filter: Literal["none", "warm_sunset", "cold_ice", "bw_noir", "vhs_rgb", "film_grain"] = "none"
     banner_text: str = ""
-    banner_style: Literal["white_box", "yellow_box", "red_box", "clean_text"] = "white_box"
+    banner_style: Literal["white_box", "yellow_box", "red_box", "clean_text", "cinema_glass", "neon_glow"] = "white_box"
+    banner_font: str = "Montserrat ExtraBold"
+    banner_animation: Literal[
+        "none", "typewriter", "fade_zoom", "pop_in", "slide_up", "glitch_in", "cinema_tracking"
+    ] = "fade_zoom"
+    banner_color: str = "#FFFFFF"
+    banner_stroke_color: str = "#000000"
+    banner_stroke_width: int = Field(default=4, ge=0, le=14)
+    banner_letter_spacing: int = Field(default=0, ge=-2, le=24)
+    banner_scale_pct: int = Field(default=100, ge=50, le=200)
+    banner_uppercase: bool = False
+    banner_shadow: bool = True
     banner_x_pct: float = Field(default=0.5, ge=0.05, le=0.95)
     banner_y_pct: float = Field(default=0.14, ge=0.04, le=0.95)
     banner_width_pct: float = Field(default=0.86, ge=0.35, le=0.98)
@@ -216,8 +230,19 @@ class TranscribeRequest(BaseModel):
     language: Literal["auto", "ru", "en"] = "auto"
 
 
+class TrailerSettings(BaseModel):
+    """Stage-1 AAA trailer assembly settings (merge clips, xfade transitions, beat-sync, title cards)."""
+
+    merge_clips: bool = False
+    transition: Literal["cut", "dip_black", "fade", "flash", "zoom_in", "wipe_left"] = "dip_black"
+    transition_duration: float = Field(default=0.35, ge=0.1, le=1.2)
+    beat_sync: bool = False
+    intro_title: str = ""
+    outro_title: str = ""
+
+
 class RenderRequest(BaseModel):
-    """Request payload for rendering selected clips to 9:16 MP4."""
+    """Request payload for rendering selected clips or stitched AAA trailer MP4."""
 
     project_id: str
     clips: list[ClipItem]
@@ -228,3 +253,4 @@ class RenderRequest(BaseModel):
     silence: SilenceSettings = Field(default_factory=SilenceSettings)
     audio: AudioSettings = Field(default_factory=AudioSettings)
     effects: EditEffectsSettings = Field(default_factory=EditEffectsSettings)
+    trailer: TrailerSettings = Field(default_factory=TrailerSettings)

@@ -316,11 +316,31 @@
               <div class="form-row">
                 <label for="subFont">Шрифт</label>
                 <select id="subFont">
-                  <option value="Montserrat ExtraBold" selected>Montserrat ExtraBold</option>
-                  <option value="Impact">Impact</option>
-                  <option value="Arial Black">Arial Black</option>
-                  <option value="Segoe UI">Segoe UI Bold</option>
+                  <option value="Montserrat ExtraBold" selected>Montserrat ExtraBold (TikTok / CapCut)</option>
+                  <option value="Impact">Impact (MrBeast / Жирный)</option>
+                  <option value="Arial Black">Arial Black (Широкий)</option>
+                  <option value="Segoe UI">Segoe UI Bold (Apple / Чистый)</option>
+                  <option value="Georgia">Georgia (Кино / Антиква)</option>
+                  <option value="Times New Roman">Times New Roman (Классика)</option>
+                  <option value="Consolas">Consolas (Техно / Моно)</option>
+                  <option value="Trebuchet MS">Trebuchet MS (Трейлерный)</option>
+                  <option value="Bahnschrift">Bahnschrift (Индустриальный)</option>
                 </select>
+              </div>
+              <div class="form-row inline-split">
+                <div>
+                  <label for="subTextAnim">Анимация текста</label>
+                  <select id="subTextAnim">
+                    <option value="pop" selected>Pop / Bounce</option>
+                    <option value="typewriter">Буква за буквой (Typewriter)</option>
+                    <option value="fade_up">Плавное появление</option>
+                    <option value="none">Без анимации</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="subSpacing">Интервал букв: <strong id="subSpacingVal">0</strong></label>
+                  <input id="subSpacing" type="range" min="-2" max="16" step="1" value="0" />
+                </div>
               </div>
               <div class="form-row">
                 <label for="subSize">Размер шрифта: <strong id="subSizeVal">68</strong> px</label>
@@ -479,8 +499,53 @@
             </div>
 
             <div class="inspector-section">
-              <h4>Формат 9:16 (CapCut Canvas)</h4>
+              <h4>Формат кадра &amp; Трейлер (9:16 / 16:9 / 2.39:1)</h4>
               <div class="form-row">
+                <label>Соотношение сторон</label>
+                <div class="segmented" id="aspectRatioGroup">
+                  <button type="button" class="seg-btn active" data-val="9:16">9:16 Shorts</button>
+                  <button type="button" class="seg-btn" data-val="16:9">16:9 YouTube</button>
+                  <button type="button" class="seg-btn" data-val="2.39:1">2.39:1 Кино</button>
+                </div>
+              </div>
+              <div class="trailer-box">
+                <label class="checkbox-inline">
+                  <input id="trailerMerge" type="checkbox" />
+                  <span>🎬 Склеить отмеченные клипы в 1 трейлер (AAA)</span>
+                </label>
+                <div id="trailerSettingsBox" class="hidden" style="margin-top: 8px;">
+                  <div class="form-row inline-split">
+                    <div>
+                      <label for="trailerTransition">Переход между сценами</label>
+                      <select id="trailerTransition">
+                        <option value="dip_black" selected>Dip to Black (Кино)</option>
+                        <option value="fade">Crossfade (Плавный)</option>
+                        <option value="flash">White Flash (Вспышка)</option>
+                        <option value="zoom_in">Zoom In (Наезд)</option>
+                        <option value="wipe_left">Wipe Left (Пролёт)</option>
+                        <option value="cut">Hard Cut (Резкий)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="trailerTransDur">Длит.: <strong id="trailerTransDurVal">0.35</strong>с</label>
+                      <input id="trailerTransDur" type="range" min="0.1" max="1.0" step="0.05" value="0.35" />
+                    </div>
+                  </div>
+                  <label class="checkbox-inline" style="margin-bottom: 8px;">
+                    <input id="trailerBeatSync" type="checkbox" />
+                    <span>🎵 Авто-подгонка длин сцен под биты музыки</span>
+                  </label>
+                  <div class="form-row">
+                    <label for="trailerIntroTitle">Вступительная Title Card (Intro, опционально)</label>
+                    <input id="trailerIntroTitle" type="text" placeholder="THIS CHANGES EVERYTHING..." />
+                  </div>
+                  <div class="form-row" style="margin-bottom: 0;">
+                    <label for="trailerOutroTitle">Финальная Title Card (Outro, опционально)</label>
+                    <input id="trailerOutroTitle" type="text" placeholder="COMING SOON" />
+                  </div>
+                </div>
+              </div>
+              <div class="form-row" style="margin-top: 10px;">
                 <label>Режим кадрирования</label>
                 <div class="segmented segmented-wrap" id="cropModeGroup">
                   <button type="button" class="seg-btn active" data-val="center">Центр / X</button>
@@ -583,7 +648,7 @@
             </div>
 
             <div class="inspector-section">
-              <h4>Скорость, Фильтры и Плашка (CapCut)</h4>
+              <h4>Текст, Шрифты и Анимации (CapCut)</h4>
               <div class="form-row">
                 <label>Скорость клипа: <strong id="fxSpeedVal">1.00</strong>x</label>
                 <div class="segmented" id="fxSpeedGroup">
@@ -608,22 +673,76 @@
               </div>
               <div class="form-row">
                 <label for="fxBannerText">Текст / плашка поверх видео (без лимита, перетаскивается на превью)</label>
-                <textarea id="fxBannerText" rows="2" placeholder="Любой длинный текст или хук (без ограничений символов)..."></textarea>
+                <textarea id="fxBannerText" rows="2" placeholder="Любой длинный текст или титр (без ограничений символов)..."></textarea>
               </div>
               <div class="form-row inline-split">
                 <div>
-                  <label for="fxBannerStyle">Стиль плашки</label>
+                  <label for="fxBannerFont">Шрифт текста</label>
+                  <select id="fxBannerFont">
+                    <option value="Montserrat ExtraBold" selected>Montserrat ExtraBold (CapCut)</option>
+                    <option value="Impact">Impact (Жирный плакатный)</option>
+                    <option value="Arial Black">Arial Black (Широкий)</option>
+                    <option value="Segoe UI">Segoe UI Bold (Apple)</option>
+                    <option value="Georgia">Georgia (Кино / Антиква)</option>
+                    <option value="Times New Roman">Times New Roman (Эпик)</option>
+                    <option value="Consolas">Consolas (Код / Техно)</option>
+                    <option value="Trebuchet MS">Trebuchet MS (Трейлер)</option>
+                    <option value="Bahnschrift">Bahnschrift (Строгий)</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="fxBannerAnim">Анимация появления</label>
+                  <select id="fxBannerAnim">
+                    <option value="fade_zoom" selected>Кино Fade + Zoom</option>
+                    <option value="typewriter">Буква за буквой (Typewriter)</option>
+                    <option value="pop_in">Pop / Пружина (CapCut)</option>
+                    <option value="slide_up">Выезд снизу (Slide Up)</option>
+                    <option value="glitch_in">Glitch Появление</option>
+                    <option value="cinema_tracking">Разлёт букв (Cinema)</option>
+                    <option value="none">Без анимации</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-row inline-split">
+                <div>
+                  <label for="fxBannerStyle">Стиль подложки</label>
                   <select id="fxBannerStyle">
                     <option value="white_box" selected>Белая плашка</option>
                     <option value="yellow_box">Жёлтая плашка</option>
                     <option value="red_box">Красная плашка</option>
+                    <option value="cinema_glass">Тёмное стекло (Apple)</option>
+                    <option value="neon_glow">Неоновое свечение</option>
                     <option value="clean_text">Прозрачный + обводка</option>
                   </select>
                 </div>
-                <label class="checkbox-inline" style="margin-top: 20px;">
-                  <input id="fxBannerAutoFit" type="checkbox" checked />
-                  <span>Авто-размер</span>
-                </label>
+                <div class="inline-split" style="gap: 8px; margin-top: 18px;">
+                  <label class="checkbox-inline" style="margin:0;">
+                    <input id="fxBannerAutoFit" type="checkbox" checked />
+                    <span>Авто</span>
+                  </label>
+                  <label class="checkbox-inline" style="margin:0;">
+                    <input id="fxBannerUpper" type="checkbox" />
+                    <span>CAPS</span>
+                  </label>
+                  <label class="checkbox-inline" style="margin:0;">
+                    <input id="fxBannerShadow" type="checkbox" checked />
+                    <span>Тень</span>
+                  </label>
+                </div>
+              </div>
+              <div class="fx-toggles-grid">
+                <div class="form-row">
+                  <label>Цвет текста</label>
+                  <input id="fxBannerColor" type="color" value="#FFFFFF" style="width:100%;height:32px;padding:2px;" />
+                </div>
+                <div class="form-row">
+                  <label>Цвет обводки</label>
+                  <input id="fxBannerStrokeColor" type="color" value="#000000" style="width:100%;height:32px;padding:2px;" />
+                </div>
+                <div class="form-row">
+                  <label>Обводка: <strong id="bannerStrokeWVal">4</strong>px</label>
+                  <input id="fxBannerStrokeW" type="range" min="0" max="14" step="1" value="4" />
+                </div>
               </div>
               <div class="fx-toggles-grid">
                 <div class="form-row">
@@ -631,12 +750,25 @@
                   <input id="fxBannerSize" type="range" min="20" max="120" step="2" value="44" />
                 </div>
                 <div class="form-row">
+                  <label>Масштаб: <strong id="bannerScaleVal">100</strong>%</label>
+                  <input id="fxBannerScale" type="range" min="50" max="200" step="5" value="100" />
+                </div>
+                <div class="form-row">
+                  <label>Интервал: <strong id="bannerSpacingVal">0</strong>px</label>
+                  <input id="fxBannerSpacing" type="range" min="-2" max="24" step="1" value="0" />
+                </div>
+              </div>
+              <div class="fx-toggles-grid">
+                <div class="form-row">
                   <label>Ширина: <strong id="bannerWidthVal">86</strong>%</label>
                   <input id="fxBannerWidth" type="range" min="35" max="98" step="2" value="86" />
                 </div>
                 <div class="form-row">
                   <label>Поворот: <strong id="bannerRotVal">0</strong>°</label>
                   <input id="fxBannerRot" type="range" min="-45" max="45" step="1" value="0" />
+                </div>
+                <div class="form-row" style="display:flex;align-items:flex-end;">
+                  <button id="btnPreviewTextAnim" type="button" class="btn btn-xs btn-secondary" style="width:100%;">▶ Превью анимации</button>
                 </div>
               </div>
             </div>
