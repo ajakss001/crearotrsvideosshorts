@@ -139,10 +139,21 @@ class LumetriSettings(BaseModel):
 
 
 class SfxMarker(BaseModel):
-    """Viral sound effect placed at a clip-relative or project timestamp."""
+    """Viral & AAA trailer sound effect placed at a clip-relative or project timestamp."""
 
     id: str
-    name: Literal["whoosh", "pop", "riser", "boom", "glitch", "shutter"]
+    name: Literal[
+        "whoosh",
+        "pop",
+        "riser",
+        "boom",
+        "glitch",
+        "shutter",
+        "braaam",
+        "sub_drop",
+        "heartbeat",
+        "impact_hit",
+    ]
     time: float = Field(ge=0.0)
     volume: float = Field(default=0.75, ge=0.05, le=1.5)
 
@@ -182,6 +193,10 @@ class EditEffectsSettings(BaseModel):
     banner_font_size: int = Field(default=44, ge=20, le=120)
     banner_rotation: float = Field(default=0.0, ge=-45.0, le=45.0)
     banner_auto_fit: bool = True
+    bloom_strength: float = Field(default=0.0, ge=0.0, le=1.0)
+    film_grain: float = Field(default=0.0, ge=0.0, le=1.0)
+    chromatic_aberration: float = Field(default=0.0, ge=0.0, le=1.0)
+    optical_flow_slowmo: bool = False
     lumetri: LumetriSettings = Field(default_factory=LumetriSettings)
     sfx_markers: list[SfxMarker] = Field(default_factory=list)
 
@@ -209,7 +224,7 @@ class AnalyzeRequest(BaseModel):
     """Request payload for video highlight discovery and optional Whisper transcription."""
 
     project_id: str
-    preset: Literal["gameplay", "talking"] = "talking"
+    preset: Literal["gameplay", "talking", "trailer"] = "talking"
     enable_subtitles: bool = True
     model_size: Literal["small", "medium", "large-v3"] = "small"
     language: Literal["auto", "ru", "en"] = "auto"
@@ -231,12 +246,14 @@ class TranscribeRequest(BaseModel):
 
 
 class TrailerSettings(BaseModel):
-    """Stage-1 AAA trailer assembly settings (merge clips, xfade transitions, beat-sync, title cards)."""
+    """AAA Trailer Engine settings (merge clips, xfade transitions, beat-sync, title cards, sound design)."""
 
     merge_clips: bool = False
     transition: Literal["cut", "dip_black", "fade", "flash", "zoom_in", "wipe_left"] = "dip_black"
     transition_duration: float = Field(default=0.35, ge=0.1, le=1.2)
     beat_sync: bool = False
+    auto_sfx: bool = False
+    lowpass_intro: bool = False
     intro_title: str = ""
     outro_title: str = ""
 

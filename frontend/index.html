@@ -82,6 +82,12 @@
                 <div class="preset-title">Стрим (Вебка + Видео)</div>
                 <div class="preset-desc">Twitch-макет 9:16 + умный автотрекинг на вебку при паузе</div>
               </label>
+              <label class="preset-card" data-preset="trailer">
+                <input type="radio" name="preset" value="trailer" />
+                <div class="preset-icon">🎬</div>
+                <div class="preset-title">AAA Трейлер (2.39:1 / 16:9)</div>
+                <div class="preset-desc">Визуальный AI-отбор OpenCV, переходы + авто-саунддизайн</div>
+              </label>
             </div>
           </section>
 
@@ -451,6 +457,24 @@
                   </select>
                 </div>
               </div>
+              <div class="fx-toggles-grid" style="margin-top: 10px;">
+                <div class="form-row">
+                  <label>Bloom (свечение): <strong id="bloomVal">0</strong>%</label>
+                  <input id="fxBloom" type="range" min="0" max="100" step="5" value="0" />
+                </div>
+                <div class="form-row">
+                  <label>35mm Film Grain: <strong id="grainVal">0</strong>%</label>
+                  <input id="fxGrain" type="range" min="0" max="100" step="5" value="0" />
+                </div>
+                <div class="form-row">
+                  <label>RGB Аберрация: <strong id="chromaVal">0</strong>%</label>
+                  <input id="fxChroma" type="range" min="0" max="100" step="5" value="0" />
+                </div>
+              </div>
+              <label class="checkbox-inline" style="margin-top: 6px;">
+                <input id="fxOpticalFlow" type="checkbox" />
+                <span>🎞️ Шёлковый Slow-Mo (Optical Flow интерполяция кадров)</span>
+              </label>
             </div>
 
             <div class="inspector-section">
@@ -531,9 +555,17 @@
                       <input id="trailerTransDur" type="range" min="0.1" max="1.0" step="0.05" value="0.35" />
                     </div>
                   </div>
-                  <label class="checkbox-inline" style="margin-bottom: 8px;">
+                  <label class="checkbox-inline" style="margin-bottom: 6px;">
                     <input id="trailerBeatSync" type="checkbox" />
                     <span>🎵 Авто-подгонка длин сцен под биты музыки</span>
+                  </label>
+                  <label class="checkbox-inline" style="margin-bottom: 6px;">
+                    <input id="trailerAutoSfx" type="checkbox" />
+                    <span>🔊 Авто-саунддизайн (Riser, Braaam, Sub-Drop на склейках)</span>
+                  </label>
+                  <label class="checkbox-inline" style="margin-bottom: 8px;">
+                    <input id="trailerLowpassIntro" type="checkbox" />
+                    <span>🌊 Low-pass Intro (приглушённый старт → удар дропа)</span>
                   </label>
                   <div class="form-row">
                     <label for="trailerIntroTitle">Вступительная Title Card (Intro, опционально)</label>

@@ -18,6 +18,10 @@ SFX_CATALOG = {
     "boom": "Boom (удар баса)",
     "glitch": "Glitch (цифровой сбой)",
     "shutter": "Shutter (затвор камеры)",
+    "braaam": "Braaam (кино-бас Inception)",
+    "sub_drop": "Sub-Drop (глубокий дроп)",
+    "heartbeat": "Heartbeat (пульс напряжения)",
+    "impact_hit": "Impact Hit (удар перехода)",
 }
 
 
@@ -85,6 +89,41 @@ def ensure_sfx_file(name: str) -> Path:
         noise = rng.normal(0, 0.5, t.size)
         env = np.exp(-t * 5.0) * gate
         sig = (0.5 * carrier + 0.4 * noise) * env * 0.72
+    elif name == "braaam":
+        dur = 2.1
+        t = np.linspace(0, dur, int(sr * dur), endpoint=False)
+        f0 = 54.0
+        harmonics = (
+            1.0 * np.sin(2 * np.pi * f0 * t)
+            + 0.72 * np.sin(2 * np.pi * (f0 * 2.005) * t)
+            + 0.55 * np.sin(2 * np.pi * (f0 * 3.01) * t)
+            + 0.35 * np.sin(2 * np.pi * (f0 * 4.98) * t)
+        )
+        grit = np.convolve(rng.normal(0, 0.35, t.size), np.ones(12) / 12.0, mode="same")
+        env = (1.0 - np.exp(-t * 18.0)) * np.exp(-np.maximum(0.0, t - 0.35) * 1.45)
+        sig = np.tanh((harmonics * 0.65 + grit * 0.35) * 1.6) * env * 0.92
+    elif name == "sub_drop":
+        dur = 1.65
+        t = np.linspace(0, dur, int(sr * dur), endpoint=False)
+        freq = 135.0 * np.exp(-t * 4.8) + 32.0
+        phase = 2 * np.pi * np.cumsum(freq) / sr
+        env = (1.0 - np.exp(-t * 120.0)) * np.exp(-t * 1.85)
+        sig = np.tanh(np.sin(phase) * 1.35) * env * 0.94
+    elif name == "heartbeat":
+        dur = 1.25
+        t = np.linspace(0, dur, int(sr * dur), endpoint=False)
+        p1 = np.exp(-((t - 0.14) / 0.055) ** 2) * np.sin(2 * np.pi * 58.0 * t)
+        p2 = 0.75 * np.exp(-((t - 0.36) / 0.055) ** 2) * np.sin(2 * np.pi * 50.0 * t)
+        sig = np.tanh((p1 + p2) * 1.7) * 0.90
+    elif name == "impact_hit":
+        dur = 0.75
+        t = np.linspace(0, dur, int(sr * dur), endpoint=False)
+        freq = 160.0 * np.exp(-t * 14.0) + 42.0
+        phase = 2 * np.pi * np.cumsum(freq) / sr
+        crack = rng.normal(0, 1.0, t.size) * np.exp(-t * 48.0) * 0.55
+        body = np.sin(phase) * np.exp(-t * 5.2)
+        env = 1.0 - np.exp(-t * 500.0)
+        sig = np.tanh((body * 1.3 + crack) * env) * 0.92
     else:  # shutter
         dur = 0.22
         t = np.linspace(0, dur, int(sr * dur), endpoint=False)

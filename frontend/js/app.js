@@ -115,6 +115,10 @@ const state = {
     banner_font_size: 44,
     banner_rotation: 0.0,
     banner_auto_fit: true,
+    bloom_strength: 0.0,
+    film_grain: 0.0,
+    chromatic_aberration: 0.0,
+    optical_flow_slowmo: false,
     lumetri: {
       preset: 'none',
       exposure: 0.0,
@@ -132,6 +136,8 @@ const state = {
     transition: 'dip_black',
     transition_duration: 0.35,
     beat_sync: false,
+    auto_sfx: false,
+    lowpass_intro: false,
     intro_title: '',
     outro_title: '',
   },
@@ -330,15 +336,34 @@ async function initHealth() {
 function applyPresetDefaults(preset) {
   state.preset = preset;
   if (preset === 'gameplay') {
+    state.crop.aspect_ratio = '9:16';
     state.crop.mode = 'center';
     state.silence.enabled = false;
+    state.trailer.merge_clips = false;
   } else if (preset === 'streamer') {
+    state.crop.aspect_ratio = '9:16';
     state.crop.mode = 'streamer_layout';
     state.silence.enabled = false;
+    state.trailer.merge_clips = false;
+  } else if (preset === 'trailer') {
+    state.crop.aspect_ratio = '2.39:1';
+    state.crop.mode = 'center';
+    state.silence.enabled = false;
+    state.trailer.merge_clips = true;
+    state.trailer.transition = 'dip_black';
+    state.trailer.auto_sfx = true;
+    state.trailer.lowpass_intro = true;
+    state.effects.preset = 'cinema';
+    state.effects.bloom_strength = 0.35;
+    state.effects.film_grain = 0.22;
+    state.effects.lumetri.preset = 'teal_orange';
   } else {
+    state.crop.aspect_ratio = '9:16';
     state.crop.mode = 'autotrack';
     state.silence.enabled = true;
+    state.trailer.merge_clips = false;
   }
+  $('btnRenderClips').textContent = state.trailer.merge_clips ? '🎬 Собрать AAA Трейлер' : '⚡ Сгенерировать клипы';
   syncInspectorFromState();
 }
 
@@ -366,6 +391,13 @@ function syncInspectorFromState() {
   $('fxSmartZoom').checked = state.effects.smart_zoom;
   $('fxSpeedRamp').value = state.effects.speed_ramp;
   $('fxHookVfx').value = state.effects.hook_vfx;
+  $('fxBloom').value = String(Math.round((state.effects.bloom_strength || 0) * 100));
+  $('bloomVal').textContent = String(Math.round((state.effects.bloom_strength || 0) * 100));
+  $('fxGrain').value = String(Math.round((state.effects.film_grain || 0) * 100));
+  $('grainVal').textContent = String(Math.round((state.effects.film_grain || 0) * 100));
+  $('fxChroma').value = String(Math.round((state.effects.chromatic_aberration || 0) * 100));
+  $('chromaVal').textContent = String(Math.round((state.effects.chromatic_aberration || 0) * 100));
+  $('fxOpticalFlow').checked = Boolean(state.effects.optical_flow_slowmo);
   $('fxBannerText').value = state.effects.banner_text;
   $('fxBannerStyle').value = state.effects.banner_style;
   $('fxBannerFont').value = state.effects.banner_font;
@@ -389,6 +421,8 @@ function syncInspectorFromState() {
   $('trailerTransDur').value = String(state.trailer.transition_duration);
   $('trailerTransDurVal').textContent = Number(state.trailer.transition_duration).toFixed(2);
   $('trailerBeatSync').checked = Boolean(state.trailer.beat_sync);
+  $('trailerAutoSfx').checked = Boolean(state.trailer.auto_sfx);
+  $('trailerLowpassIntro').checked = Boolean(state.trailer.lowpass_intro);
   $('trailerIntroTitle').value = state.trailer.intro_title;
   $('trailerOutroTitle').value = state.trailer.outro_title;
   document.querySelectorAll('#aspectRatioGroup .seg-btn').forEach((btn) => {
@@ -564,7 +598,7 @@ function setupUploadScreen() {
 
     const payload = {
       project_id: state.project.project_id,
-      preset: state.preset === 'gameplay' ? 'gameplay' : 'talking',
+      preset: state.preset === 'gameplay' ? 'gameplay' : (state.preset === 'trailer' ? 'trailer' : 'talking'),
       enable_subtitles: state.enableSubtitles,
       model_size: $('whisperModel').value,
       language: $('whisperLang').value,
@@ -1275,6 +1309,12 @@ function setupStudioControls() {
   $('trailerBeatSync').addEventListener('change', (e) => {
     state.trailer.beat_sync = e.target.checked;
   });
+  $('trailerAutoSfx').addEventListener('change', (e) => {
+    state.trailer.auto_sfx = e.target.checked;
+  });
+  $('trailerLowpassIntro').addEventListener('change', (e) => {
+    state.trailer.lowpass_intro = e.target.checked;
+  });
   $('trailerIntroTitle').addEventListener('input', (e) => {
     state.trailer.intro_title = e.target.value;
   });
@@ -1408,6 +1448,22 @@ function setupStudioControls() {
   $('fxBannerStyle').addEventListener('change', (e) => {
     state.effects.banner_style = e.target.value;
     player.applyCropPreview();
+  });
+  $('fxBloom').addEventListener('input', (e) => {
+    state.effects.bloom_strength = Number(e.target.value) / 100;
+    $('bloomVal').textContent = e.target.value;
+    player.applyCropPreview();
+  });
+  $('fxGrain').addEventListener('input', (e) => {
+    state.effects.film_grain = Number(e.target.value) / 100;
+    $('grainVal').textContent = e.target.value;
+  });
+  $('fxChroma').addEventListener('input', (e) => {
+    state.effects.chromatic_aberration = Number(e.target.value) / 100;
+    $('chromaVal').textContent = e.target.value;
+  });
+  $('fxOpticalFlow').addEventListener('change', (e) => {
+    state.effects.optical_flow_slowmo = e.target.checked;
   });
   $('fxBannerFont').addEventListener('change', (e) => {
     state.effects.banner_font = e.target.value;

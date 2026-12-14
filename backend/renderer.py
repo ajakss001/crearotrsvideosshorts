@@ -653,7 +653,14 @@ def render_clip(
         post_filters.append("hflip")
     if not ramp_segs and abs(speed - 1.0) > 0.01:
         post_filters.append(f"setpts=PTS/{speed:.4f}")
-    if target_fps == 60 and src_fps < 55.0:
+    use_opt_flow = bool(getattr(req.effects, "optical_flow_slowmo", False)) and (
+        speed < 0.95 or req.effects.speed_ramp == "hero_slowmo"
+    )
+    if use_opt_flow:
+        post_filters.append(
+            f"minterpolate=fps={target_fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1"
+        )
+    elif target_fps == 60 and src_fps < 55.0:
         post_filters.append("framerate=fps=60:interp_start=0:interp_end=255:scene=8.2")
     else:
         post_filters.append(f"fps={target_fps}:round=near")
@@ -669,6 +676,32 @@ def render_clip(
             skip_fades=skip_fades,
         )
     )
+
+    grain_val = float(getattr(req.effects, "film_grain", 0.0) or 0.0)
+    if grain_val > 0.02 and req.effects.capcut_filter != "film_grain":
+        grain_str = int(round(2 + grain_val * 16))
+        post_filters.append(f"noise=alls={grain_str}:allf=t+u")
+
+    chroma_val = float(getattr(req.effects, "chromatic_aberration", 0.0) or 0.0)
+    if chroma_val > 0.02:
+        ca_px = max(1, int(round(chroma_val * 7)))
+        post_filters.append(f"chromashift=cbh={ca_px}:crh=-{ca_px}")
+
+    bloom_val = float(getattr(req.effects, "bloom_strength", 0.0) or 0.0)
+    if bloom_val > 0.02:
+        post_filters.append("format=yuv420p")
+        filter_parts.append(f"{v_cur}{','.join(post_filters)}[vpreb]")
+        sigma = 8.0 + bloom_val * 16.0
+        opacity = 0.14 + bloom_val * 0.50
+        filter_parts.append("[vpreb]split=2[vb_orig][vb_hi]")
+        filter_parts.append(
+            f"[vb_hi]lutyuv=y='if(gt(val,185),val,0)':u=128:v=128,gblur=sigma={sigma:.1f}[vb_glow]"
+        )
+        filter_parts.append(
+            f"[vb_orig][vb_glow]blend=all_mode=screen:all_opacity={opacity:.2f}[vbloom]"
+        )
+        v_cur = "[vbloom]"
+        post_filters = []
 
     # 4K Ultra Upscale BEFORE libass subtitles/banner so text renders in crisp native 4K
     if req.crop.upscale_4k:
@@ -1193,6 +1226,7 @@ def render_trailer(
 
     filter_parts: list[str] = []
     n_parts = len(part_paths)
+    transition_offsets: list[float] = []
 
     if n_parts == 1:
         filter_parts.append("[0:v]setpts=PTS-STARTPTS[vtrailer]")
@@ -1208,6 +1242,7 @@ def render_trailer(
         cum_dur = part_durs[0]
         for i in range(1, n_parts):
             offset = max(0.05, cum_dur - trans_d)
+            transition_offsets.append(offset)
             v_next = "[vtrailer]" if i == n_parts - 1 else f"[vx{i}]"
             a_next = "[atrailer]" if i == n_parts - 1 else f"[ax{i}]"
             filter_parts.append(
@@ -1221,28 +1256,87 @@ def render_trailer(
     else:
         ins = "".join(f"[{i}:v][{i}:a]" for i in range(n_parts))
         filter_parts.append(f"{ins}concat=n={n_parts}:v=1:a=1[vtrailer][atrailer]")
+        run_t = 0.0
+        for d in part_durs[:-1]:
+            run_t += d
+            transition_offsets.append(run_t)
         total_dur = sum(part_durs)
 
-    # Mix continuous soundtrack if provided
+    # Mix continuous soundtrack + optional Low-Pass Intro Sweep
+    next_in_idx = n_parts
     if music_path is not None:
-        m_idx = n_parts
-        m_filters = [f"volume={req.audio.music_volume:.3f}"]
+        m_idx = next_in_idx
+        next_in_idx += 1
+        m_filters = [
+            f"atrim=0:{total_dur:.3f}",
+            "asetpts=PTS-STARTPTS",
+            "aresample=48000",
+            f"volume={req.audio.music_volume:.3f}",
+        ]
         if req.audio.music_fade and total_dur >= 1.2:
             mf_out = max(0.3, total_dur - 0.6)
             m_filters.append(f"afade=t=in:st=0:d=0.45,afade=t=out:st={mf_out:.3f}:d=0.6")
-        filter_parts.append(f"[{m_idx}:a]{','.join(m_filters)}[amusic]")
+
+        filter_parts.append(f"[{m_idx}:a]{','.join(m_filters)}[amusic_raw]")
+        sweep_t = min(3.0, transition_offsets[0] if transition_offsets else total_dur * 0.35)
+        if getattr(req.trailer, "lowpass_intro", False) and sweep_t >= 0.8 and total_dur > sweep_t + 0.6:
+            lp_end = min(total_dur - 0.3, sweep_t + 0.25)
+            filter_parts.append("[amusic_raw]asplit=2[amlp_a][amlp_b]")
+            filter_parts.append(
+                f"[amlp_a]atrim=0:{lp_end:.3f},asetpts=PTS-STARTPTS,lowpass=f=650[am_lp]"
+            )
+            filter_parts.append(
+                f"[amlp_b]atrim={sweep_t:.3f}:{total_dur:.3f},asetpts=PTS-STARTPTS[am_full]"
+            )
+            filter_parts.append("[am_lp][am_full]acrossfade=d=0.25:c1=tri:c2=tri[amusic]")
+        else:
+            filter_parts.append("[amusic_raw]acopy[amusic]")
+
         if req.audio.ducking:
             filter_parts.append(
                 "[atrailer]asplit=2[at_main][at_sc];"
                 "[amusic][at_sc]sidechaincompress=threshold=0.04:ratio=4:attack=25:release=280[aducked];"
-                "[at_main][aducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,loudnorm=I=-14:TP=-1.0:LRA=11[aout]"
+                "[at_main][aducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[amix_base]"
             )
         else:
             filter_parts.append(
-                "[atrailer][amusic]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,loudnorm=I=-14:TP=-1.0:LRA=11[aout]"
+                "[atrailer][amusic]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[amix_base]"
             )
+        audio_bus = "[amix_base]"
     else:
-        filter_parts.append("[atrailer]acopy[aout]")
+        audio_bus = "[atrailer]"
+
+    # Auto Trailer Sound Design (Riser, Braaam, Whoosh, Impact Hit, Sub-Drop on cuts)
+    auto_sfx_inputs: list[tuple[Path, float, float]] = []
+    if getattr(req.trailer, "auto_sfx", False) and transition_offsets:
+        first_off = transition_offsets[0]
+        if first_off >= 0.6:
+            auto_sfx_inputs.append((ensure_sfx_file("riser"), max(0.0, first_off - 1.35), 0.65))
+        auto_sfx_inputs.append((ensure_sfx_file("braaam"), first_off, 0.72))
+        for k, off in enumerate(transition_offsets[1:-1]):
+            sfx_name = "whoosh" if k % 2 == 0 else "impact_hit"
+            auto_sfx_inputs.append((ensure_sfx_file(sfx_name), max(0.0, off - 0.08), 0.58))
+        if len(transition_offsets) >= 2:
+            auto_sfx_inputs.append((ensure_sfx_file("sub_drop"), transition_offsets[-1], 0.74))
+
+    if auto_sfx_inputs:
+        mix_labels = [audio_bus]
+        for k, (_, s_time, s_vol) in enumerate(auto_sfx_inputs):
+            s_idx = next_in_idx
+            next_in_idx += 1
+            delay_ms = max(0, int(round(s_time * 1000)))
+            filter_parts.append(
+                f"[{s_idx}:a]aresample=48000,adelay={delay_ms}:all=1,volume={s_vol:.2f}[atsfx{k}]"
+            )
+            mix_labels.append(f"[atsfx{k}]")
+        filter_parts.append(
+            f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=0:normalize=0,"
+            "loudnorm=I=-14:TP=-1.0:LRA=11[aout]"
+        )
+    elif music_path is not None:
+        filter_parts.append(f"{audio_bus}loudnorm=I=-14:TP=-1.0:LRA=11[aout]")
+    else:
+        filter_parts.append(f"{audio_bus}acopy[aout]")
 
     filter_parts.append(f"[vtrailer]setpts=N/({target_fps}*TB),format=yuv420p[vout]")
     filter_graph = ";".join(filter_parts)
@@ -1257,6 +1351,8 @@ def render_trailer(
         cmd.extend(["-i", str(p.resolve())])
     if music_path is not None:
         cmd.extend(["-stream_loop", "-1", "-i", str(music_path.resolve())])
+    for sfx_wav, _, _ in auto_sfx_inputs:
+        cmd.extend(["-i", str(sfx_wav.resolve())])
 
     use_nvenc = bool(req.crop.upscale_4k and _nvenc_available())
     gop = target_fps * 2

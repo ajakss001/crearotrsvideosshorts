@@ -135,21 +135,184 @@ def _describe_reason(
     return ", ".join(reasons).capitalize()
 
 
+def _analyze_visual_timeline(
+    video_path: str, duration: float, bin_sec: float = 0.5
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[float]]:
+    """Sample frames via OpenCV to score motion, sharpness, contrast, and scene cuts per 0.5s bin."""
+    n_bins = max(1, int(np.ceil(duration / bin_sec)))
+    motion = np.zeros(n_bins, dtype=np.float32)
+    sharpness = np.zeros(n_bins, dtype=np.float32)
+    contrast = np.zeros(n_bins, dtype=np.float32)
+    scene_cuts: list[float] = []
+
+    try:
+        import cv2
+    except ImportError:
+        return motion, sharpness, contrast, scene_cuts
+
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return motion, sharpness, contrast, scene_cuts
+
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+        if fps <= 1.0 or fps > 240.0:
+            fps = 30.0
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or round(duration * fps))
+        # Cap total reads to <= 500 frames so long 1h videos scan in ~2 seconds
+        max_samples = min(n_bins, 500)
+        sample_step_frames = max(1, int(round(max(fps * bin_sec, total_frames / max(1, max_samples)))))
+
+        prev_gray = None
+        diffs: list[tuple[float, float]] = []
+        frame_idx = 0
+        while frame_idx < total_frames:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                break
+            small = cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA)
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            t_sec = frame_idx / fps
+            b = min(n_bins - 1, max(0, int(t_sec / bin_sec)))
+
+            lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            c_std = float(np.std(gray))
+            sharpness[b] = max(sharpness[b], lap_var)
+            contrast[b] = max(contrast[b], c_std)
+
+            if prev_gray is not None:
+                mad = float(np.mean(np.abs(gray.astype(np.float32) - prev_gray.astype(np.float32))))
+                motion[b] = max(motion[b], mad)
+                diffs.append((t_sec, mad))
+            prev_gray = gray
+            frame_idx += sample_step_frames
+
+        if diffs:
+            vals = np.array([d[1] for d in diffs], dtype=np.float32)
+            thresh = max(18.0, float(np.mean(vals) + 2.1 * np.std(vals)))
+            for t_sec, mad in diffs:
+                if mad >= thresh and (not scene_cuts or t_sec - scene_cuts[-1] >= 0.8):
+                    scene_cuts.append(round(t_sec, 2))
+    finally:
+        cap.release()
+
+    def _norm(arr: np.ndarray) -> np.ndarray:
+        if arr.size == 0:
+            return arr
+        ref = float(np.percentile(arr, 95))
+        if ref <= 1e-6:
+            ref = float(np.max(arr))
+        return np.clip(arr / ref, 0.0, 1.5) if ref > 1e-6 else np.zeros_like(arr)
+
+    return _norm(motion), _norm(sharpness), _norm(contrast), scene_cuts
+
+
+def _find_trailer_scenes_offline(
+    video_path: str,
+    rms: np.ndarray,
+    delta: np.ndarray,
+    duration: float,
+    *,
+    bin_sec: float = 0.5,
+    max_clips: int = 8,
+) -> list[ClipItem]:
+    """Select short punchy AAA trailer scenes via OpenCV motion/sharpness/contrast + scene-cut alignment."""
+    motion, sharpness, contrast, scene_cuts = _analyze_visual_timeline(video_path, duration, bin_sec=bin_sec)
+
+    win_lengths = [L for L in (2.5, 3.5, 4.5) if L <= max(2.5, duration)]
+    if not win_lengths:
+        win_lengths = [max(0.8, round(duration, 2))]
+
+    candidates: list[tuple[float, float, float, str]] = []
+    step = 0.5 if duration <= 60 else 1.0
+    for win_len in win_lengths:
+        t = 0.0
+        while t + win_len <= duration + 0.01:
+            ws = round(t, 2)
+            we = round(min(duration, t + win_len), 2)
+            b0 = int(ws / bin_sec)
+            b1 = max(b0 + 1, int(np.ceil(we / bin_sec)))
+            m_val = float(np.mean(motion[b0:b1]))
+            s_val = float(np.mean(sharpness[b0:b1]))
+            c_val = float(np.mean(contrast[b0:b1]))
+            a_val = float(np.max(delta[b0:b1])) if b1 > b0 else 0.0
+
+            # Penalize windows that slice right across an internal scene cut
+            internal_cuts = [sc for sc in scene_cuts if ws + 0.35 < sc < we - 0.35]
+            cut_penalty = 0.35 * len(internal_cuts)
+
+            # Prefer windows starting cleanly right after a detected scene cut
+            starts_on_cut = any(abs(sc - ws) <= 0.45 for sc in scene_cuts)
+            cut_bonus = 0.14 if starts_on_cut else 0.0
+
+            score = 0.42 * m_val + 0.28 * s_val + 0.16 * c_val + 0.14 * a_val + cut_bonus - cut_penalty
+            tags: list[str] = []
+            if m_val >= 0.65:
+                tags.append("высокая динамика")
+            if s_val >= 0.65:
+                tags.append("чёткий кадр")
+            if starts_on_cut:
+                tags.append("чистая склейка сцены")
+            reason = f"Киношный кадр: {', '.join(tags) if tags else 'визуальный акцент для трейлера'}"
+            candidates.append((score, ws, we, reason))
+            t += step
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    picked: list[tuple[float, float, float, str]] = []
+    for sc, ws, we, reason in candidates:
+        # Snap end just before any late internal scene cut
+        for cut_t in scene_cuts:
+            if ws + 1.4 <= cut_t < we:
+                we = round(cut_t - 0.05, 2)
+                break
+        if any(max(0.0, min(we, pe) - max(ws, ps)) / max(0.2, min(we - ws, pe - ps)) > 0.2 for _, ps, pe, _ in picked):
+            continue
+        picked.append((sc, ws, we, reason))
+        if len(picked) >= max_clips:
+            break
+
+    if not picked:
+        picked.append((0.9, 0.0, round(min(duration, 4.0), 2), "Базовый кадр трейлера"))
+
+    # Keep chronological order so the assembled trailer flows smoothly
+    picked.sort(key=lambda x: x[1])
+    max_sc = max(p[0] for p in picked) or 1.0
+    clips: list[ClipItem] = []
+    for idx, (sc, cs, ce, reason) in enumerate(picked, start=1):
+        norm_score = round(min(99.0, max(60.0, (sc / max_sc) * 98.0)), 1)
+        clips.append(
+            ClipItem(
+                id=f"clip_{idx}",
+                title=f"Сцена #{idx}",
+                start=cs,
+                end=ce,
+                score=norm_score,
+                reason=reason,
+                selected=idx <= 6,
+            )
+        )
+    return clips
+
+
 def find_highlights_offline(
     video_path: str,
     words: list[WordItem],
     duration: float,
-    preset: Literal["gameplay", "talking"] = "talking",
+    preset: Literal["gameplay", "talking", "trailer"] = "talking",
     min_clips: int = 3,
     max_clips: int = 10,
 ) -> list[ClipItem]:
-    """Analyze audio energy spikes and speech density to propose 3-10 clips (15-60s)."""
+    """Analyze audio energy spikes, speech density (or OpenCV visual action for trailers) to propose clips."""
     if duration <= 0.5:
         return []
 
     samples = _extract_pcm_16k(video_path)
     bin_sec = 0.5
     rms, delta, speech = _compute_feature_bins(samples, words, duration, bin_sec=bin_sec)
+
+    if preset == "trailer":
+        return _find_trailer_scenes_offline(video_path, rms, delta, duration, bin_sec=bin_sec, max_clips=min(8, max_clips))
 
     # Short videos (< 15s) return the full video as a ready-to-edit clip so test & short clips work smoothly
     if duration < 15.0:
@@ -374,7 +537,7 @@ def find_highlights(
     video_path: str,
     words: list[WordItem],
     duration: float,
-    preset: Literal["gameplay", "talking"] = "talking",
+    preset: Literal["gameplay", "talking", "trailer"] = "talking",
     llm: Optional[LLMSettings] = None,
 ) -> list[ClipItem]:
     """Run offline highlight scoring and prepend LLM hooks if configured."""

@@ -387,8 +387,9 @@ export class StudioPlayer {
       film_grain: 'contrast(1.06)',
     };
     const lum = effects?.lumetri || {};
-    const lumBrightness = 1 + (Number(lum.exposure) || 0) * 1.4;
-    const lumContrast = Number(lum.contrast) || 1;
+    const bloomBoost = Number(effects?.bloom_strength || 0) * 0.14;
+    const lumBrightness = 1 + (Number(lum.exposure) || 0) * 1.4 + bloomBoost * 0.5;
+    const lumContrast = (Number(lum.contrast) || 1) + bloomBoost;
     const lumSat = Number(lum.saturation) || 1;
     const lumCss = `brightness(${lumBrightness.toFixed(2)}) contrast(${lumContrast.toFixed(2)}) saturate(${lumSat.toFixed(2)})`;
     const capCss = filterMap[effects?.capcut_filter || 'none'] || '';
