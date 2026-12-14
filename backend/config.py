@@ -48,20 +48,24 @@ def _candidate_bin_dirs() -> list[Path]:
 
 
 def _find_binary(name: str) -> str:
-    """Locate an executable on PATH or in common Windows installation folders."""
+    """Locate an executable in bundled bin/ffmpeg, PATH, or common Windows folders."""
+    exe_name = f"{name}.exe" if os.name == "nt" and not name.endswith(".exe") else name
+    bundled = BASE_DIR / "bin" / "ffmpeg" / exe_name
+    if bundled.is_file():
+        return str(bundled)
+
     found = shutil.which(name)
     if found:
         return found
 
-    exe_name = f"{name}.exe" if os.name == "nt" and not name.endswith(".exe") else name
     for directory in _candidate_bin_dirs():
         candidate = directory / exe_name
         if candidate.is_file():
             return str(candidate)
 
     raise FileNotFoundError(
-        f"Executable '{name}' was not found in PATH or standard FFmpeg folders. "
-        "Please install FFmpeg (e.g. `winget install Gyan.FFmpeg`)."
+        f"Executable '{name}' was not found in bundled bin/ffmpeg, PATH, or standard FFmpeg folders. "
+        "Please run install.bat to unpack bundled FFmpeg."
     )
 
 
