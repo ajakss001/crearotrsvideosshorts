@@ -1,16 +1,16 @@
 :root {
-  --bg-root: #0b0d12;
-  --bg-panel: #131620;
-  --bg-card: #1a1e2b;
-  --bg-hover: #222838;
-  --border: #262c3e;
-  --text-main: #f2f5fa;
-  --text-muted: #939bb3;
-  --accent: #00e5ff;
-  --accent-2: #7c4dff;
-  --success: #00e676;
-  --warning: #ffca28;
-  --danger: #ff4d4f;
+  --bg-root: #000000;
+  --bg-panel: #0e0e10;
+  --bg-card: #161618;
+  --bg-hover: #222226;
+  --border: rgba(255, 255, 255, 0.085);
+  --text-main: #f5f5f7;
+  --text-muted: #8e8e93;
+  --accent: #f5f5f7;
+  --accent-2: #a1a1a6;
+  --success: #30d158;
+  --warning: #ffd60a;
+  --danger: #ff453a;
   --radius: 12px;
 }
 
@@ -24,8 +24,9 @@ html, body {
   height: 100%;
   background: var(--bg-root);
   color: var(--text-main);
-  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
   font-size: 14px;
+  -webkit-font-smoothing: antialiased;
 }
 
 .hidden {
@@ -947,40 +948,7 @@ input[type="range"] {
   }
 }
 
-/* Mode Switcher & Premiere/Optional-Whisper Controls */
-.mode-switcher {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px;
-  border-radius: 10px;
-  background: rgba(15, 23, 42, 0.85);
-  border: 1px solid #2b3348;
-}
-
-.mode-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: 7px;
-  font-size: 13px;
-  font-weight: 700;
-  text-decoration: none;
-  color: #9aa7bd;
-  transition: all 0.16s ease;
-  white-space: nowrap;
-}
-
-.mode-pill:hover {
-  color: #ffffff;
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.mode-pill.active {
-  color: #0b101b;
-  background: linear-gradient(135deg, #00e5ff, #38bdf8);
-}
+/* Premiere/Optional-Whisper Controls */
 
 .card-head-toggle {
   display: flex;
@@ -1562,4 +1530,232 @@ textarea#fxBannerText {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 5px;
   margin-top: 8px;
+}
+
+/* ============================================================
+   Apple Pro Dark Monochrome Theme (Pure Black & Carbon Grey)
+   ============================================================ */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0a0a0c;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #3a3a3c;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #525256;
+}
+
+.topbar {
+  background: rgba(14, 14, 16, 0.88);
+  backdrop-filter: blur(20px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.brand-logo-img {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: block;
+  flex-shrink: 0;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+}
+
+.pill {
+  background: #1c1c1e;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #d1d1d6;
+}
+
+.pill-info {
+  color: #f5f5f7;
+  border-color: rgba(255, 255, 255, 0.22);
+  background: #242428;
+}
+
+.btn {
+  border-radius: 10px;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.1s ease, opacity 0.16s ease;
+}
+
+.btn-primary {
+  background: #f5f5f7;
+  color: #000000;
+  border: 1px solid #ffffff;
+  font-weight: 700;
+  box-shadow: 0 2px 12px rgba(255, 255, 255, 0.08);
+}
+
+.btn-primary:hover {
+  background: #ffffff;
+}
+
+.btn-secondary {
+  background: #1e1e22;
+  color: #f5f5f7;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.btn-secondary:hover {
+  background: #2c2c30;
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: #aeaeb2;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.btn-ghost:hover {
+  color: #f5f5f7;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.card,
+.upload-card,
+.studio-sidebar,
+.studio-inspector,
+.studio-stage {
+  background: #0e0e10;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.card {
+  background: #161618;
+  border-radius: 14px;
+}
+
+.drop-zone {
+  border: 1.5px dashed rgba(255, 255, 255, 0.16);
+  border-radius: 18px;
+  background: radial-gradient(circle at top, rgba(255, 255, 255, 0.045), #0e0e10 72%);
+}
+
+.drop-zone:hover,
+.drop-zone.drag-over {
+  border-color: rgba(255, 255, 255, 0.48);
+  background: radial-gradient(circle at top, rgba(255, 255, 255, 0.09), #141416 75%);
+}
+
+.clip-item {
+  background: #161618;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 12px;
+}
+
+.clip-item:hover {
+  background: #1f1f23;
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.clip-item.active {
+  background: #242428;
+  border-color: rgba(245, 245, 247, 0.65);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.tab-btn.active {
+  color: #f5f5f7;
+  border-bottom-color: #f5f5f7;
+}
+
+.seg-group {
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+}
+
+.seg-btn.active {
+  background: #2c2c30;
+  color: #f5f5f7;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
+input[type="text"],
+input[type="number"],
+input[type="password"],
+select,
+textarea {
+  background: #141416;
+  color: #f5f5f7;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 9px;
+}
+
+input[type="text"]:focus,
+input[type="number"]:focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.42);
+}
+
+input[type="checkbox"] {
+  accent-color: #f5f5f7;
+}
+
+input[type="range"] {
+  accent-color: #f5f5f7;
+}
+
+.progress-track {
+  background: #1c1c1e;
+}
+
+.progress-fill {
+  background: linear-gradient(90deg, #a1a1a6, #f5f5f7);
+}
+
+.timeline-scroll-wrap {
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: #09090b;
+}
+
+.upscale-card {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.06), rgba(142, 142, 147, 0.04));
+}
+
+.hook-hero {
+  border-left: 3px solid #f5f5f7;
+  background: #161618;
+}
+
+.hook-gauge-fill {
+  background: linear-gradient(90deg, #8e8e93, #f5f5f7);
+}
+
+.le-content {
+  border: 2px solid #f5f5f7;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.le-content .le-tag {
+  background: #f5f5f7;
+  color: #000000;
+}
+
+.le-webcam {
+  border: 2px solid #a1a1a6;
+  background: rgba(161, 161, 166, 0.14);
+}
+
+.le-webcam .le-tag {
+  background: #2c2c2e;
+  color: #f5f5f7;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.subtitle-overlay-box.dragging,
+.subtitle-overlay-box:hover {
+  outline: 1.5px dashed rgba(245, 245, 247, 0.8);
 }

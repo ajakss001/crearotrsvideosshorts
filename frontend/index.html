@@ -3,7 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#000000" />
   <title>ShortCut Studio — Умная нарезка видео 9:16</title>
+  <link rel="icon" href="/static/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <link rel="apple-touch-icon" href="/static/icon.png" />
+  <link rel="manifest" href="/static/manifest.json" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -11,17 +16,12 @@
     <!-- Top Header -->
     <header class="topbar">
       <div class="brand">
-        <div class="brand-logo">✂️</div>
+        <img class="brand-logo-img" src="/static/icon.svg" alt="ShortCut Studio" />
         <div>
           <h1>ShortCut Studio</h1>
           <span class="brand-sub">Локальный AI-монтаж 9:16 • TikTok / Reels / Shorts</span>
         </div>
       </div>
-
-      <nav class="mode-switcher" aria-label="Переключение приложения">
-        <span class="mode-pill active">✂️ Нарезки (ShortCut)</span>
-        <a id="switchToLeadRadar" class="mode-pill" href="http://localhost:8000">📡 LeadRadar B2B</a>
-      </nav>
 
       <div class="topbar-status">
         <span id="healthBadge" class="pill pill-muted">Проверка системы...</span>

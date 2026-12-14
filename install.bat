@@ -78,11 +78,19 @@ if errorlevel 1 (
 )
 
 :: 5. Create Desktop shortcut for 1-click PC App launch (silent, no console)
-powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\ShortCut Studio.lnk'); $s.TargetPath = 'wscript.exe'; $s.Arguments = '\"%~dp0ShortCutStudio.vbs\"'; $s.WorkingDirectory = '%~dp0'; $s.Description = 'ShortCut Studio 9:16 AI Video Editor'; $s.Save()" >nul 2>&1
+if exist "%~dp0ShortCut Studio.exe" (
+    powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\ShortCut Studio.lnk'); $s.TargetPath = '%~dp0ShortCut Studio.exe'; $s.WorkingDirectory = '%~dp0'; $s.IconLocation = '%~dp0frontend\favicon.ico,0'; $s.Description = 'ShortCut Studio 9:16 AI Video Editor'; $s.Save()" >nul 2>&1
+) else (
+    powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\ShortCut Studio.lnk'); $s.TargetPath = 'wscript.exe'; $s.Arguments = '\"%~dp0ShortCutStudio.vbs\"'; $s.WorkingDirectory = '%~dp0'; $s.IconLocation = '%~dp0frontend\favicon.ico,0'; $s.Description = 'ShortCut Studio 9:16 AI Video Editor'; $s.Save()" >nul 2>&1
+)
 echo [OK] Desktop shortcut created: ShortCut Studio.lnk
 
 echo.
 echo ==================================================
 echo   Installation complete! Starting ShortCut Studio...
 echo ==================================================
-call "%~dp0start.bat"
+if exist "%~dp0ShortCut Studio.exe" (
+    start "" "%~dp0ShortCut Studio.exe"
+) else (
+    call "%~dp0start.bat"
+)

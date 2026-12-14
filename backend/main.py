@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import logging
 import os
 import shutil
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -45,13 +47,95 @@ from .transcriber import is_cuda_available, transcribe_video
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="ShortCut Studio", version="1.0.0")
-if FRONTEND_DIR.is_dir():
-    app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
-
 _PROJECTS: dict[str, dict[str, Any]] = {}
 _JOBS: dict[str, dict[str, Any]] = {}
 _JOB_LOCK = threading.Lock()
+_PRESERVED_WORK_DIRS = {"_desktop_app_profile", "_sfx_library"}
+
+
+def _dir_size_bytes(path: Path) -> int:
+    if path.is_file():
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for fname in files:
+            try:
+                total += (Path(root) / fname).stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def _remove_entry_with_retry(entry: Path) -> bool:
+    for attempt in range(3):
+        try:
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry, ignore_errors=False)
+            else:
+                entry.unlink(missing_ok=True)
+            return True
+        except PermissionError:
+            if attempt < 2:
+                time.sleep(0.15)
+        except OSError:
+            if attempt < 2:
+                time.sleep(0.15)
+    # Final best-effort cleanup on Windows handle edge cases
+    try:
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            entry.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return not entry.exists()
+
+
+def cleanup_uploaded_and_temp_files() -> dict[str, Any]:
+    """Delete uploaded source videos in uploads/ and temp job files in work/ (preserving output/ and shared caches)."""
+    deleted_items = 0
+    freed_bytes = 0
+
+    if UPLOADS_DIR.is_dir():
+        for entry in list(UPLOADS_DIR.iterdir()):
+            if entry.name == ".gitkeep":
+                continue
+            size = _dir_size_bytes(entry)
+            if _remove_entry_with_retry(entry):
+                deleted_items += 1
+                freed_bytes += size
+
+    if WORK_DIR.is_dir():
+        for entry in list(WORK_DIR.iterdir()):
+            if entry.name in _PRESERVED_WORK_DIRS or entry.name == ".gitkeep":
+                continue
+            size = _dir_size_bytes(entry)
+            if _remove_entry_with_retry(entry):
+                deleted_items += 1
+                freed_bytes += size
+
+    freed_mb = round(freed_bytes / (1024 * 1024), 2)
+    if deleted_items > 0:
+        logger.info("Auto-cleanup freed %.2f MB across %d items.", freed_mb, deleted_items)
+    return {"deleted_items": deleted_items, "freed_mb": freed_mb}
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    cleanup_uploaded_and_temp_files()
+    try:
+        yield
+    finally:
+        cleanup_uploaded_and_temp_files()
+        _PROJECTS.clear()
+
+
+app = FastAPI(title="ShortCut Studio", version="1.0.0", lifespan=lifespan)
+if FRONTEND_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
 
 def _update_job(
@@ -679,3 +763,11 @@ def open_output_folder() -> dict[str, str]:
         except Exception:
             os.startfile(str(OUTPUT_DIR))
     return {"status": "opened", "path": str(OUTPUT_DIR.resolve())}
+
+
+@app.post("/api/cleanup-temp")
+def cleanup_temp_endpoint() -> dict[str, Any]:
+    """Cleanup uploaded source videos and temp work folders while preserving output/."""
+    res = cleanup_uploaded_and_temp_files()
+    _PROJECTS.clear()
+    return {"status": "cleaned", **res}

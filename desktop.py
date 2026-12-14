@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import os
 import shutil
 import socket
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import webbrowser
 from pathlib import Path
 
@@ -53,7 +55,9 @@ def _find_app_browser() -> str | None:
 
 def main() -> None:
     import uvicorn
-    from backend.main import app
+    from backend.main import app, cleanup_uploaded_and_temp_files
+
+    atexit.register(cleanup_uploaded_and_temp_files)
 
     port = _find_free_port(8001)
     url = f"http://127.0.0.1:{port}"
@@ -66,44 +70,53 @@ def main() -> None:
     if not _wait_ready(port):
         raise RuntimeError("ShortCut Studio backend failed to start.")
 
-    # Prefer native pywebview desktop window if installed
     try:
-        import webview  # type: ignore
+        # Prefer native pywebview desktop window if installed
+        try:
+            import webview  # type: ignore
 
-        webview.create_window("ShortCut Studio — AI 9:16 Video Editor", url, width=1440, height=920)
-        webview.start()
-        server.should_exit = True
-        return
-    except ImportError:
-        pass
+            webview.create_window("ShortCut Studio — AI 9:16 Video Editor", url, width=1440, height=920)
+            webview.start()
+            return
+        except ImportError:
+            pass
 
-    # Otherwise launch dedicated Edge/Chrome App Mode window (no tabs/address bar)
-    browser_exe = _find_app_browser()
-    if browser_exe:
-        profile_dir = BASE_DIR / "work" / "_desktop_app_profile"
-        profile_dir.mkdir(parents=True, exist_ok=True)
-        proc = subprocess.Popen(
-            [
-                browser_exe,
-                f"--app={url}",
-                "--window-size=1440,920",
-                f"--user-data-dir={profile_dir}",
-                "--no-first-run",
-                "--no-default-browser-check",
-            ]
-        )
-        proc.wait()
-        server.should_exit = True
-        return
+        # Otherwise launch dedicated Edge/Chrome App Mode window (no tabs/address bar)
+        browser_exe = _find_app_browser()
+        if browser_exe:
+            profile_dir = BASE_DIR / "work" / "_desktop_app_profile"
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            proc = subprocess.Popen(
+                [
+                    browser_exe,
+                    f"--app={url}",
+                    "--window-size=1440,920",
+                    f"--user-data-dir={profile_dir}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                ]
+            )
+            proc.wait()
+            return
 
-    # Ultimate fallback
-    webbrowser.open(url)
-    try:
-        while srv_thread.is_alive():
-            time.sleep(0.5)
-    except KeyboardInterrupt:
+        # Ultimate fallback
+        webbrowser.open(url)
+        try:
+            while srv_thread.is_alive():
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            pass
+    finally:
         server.should_exit = True
+        srv_thread.join(timeout=3.0)
+        cleanup_uploaded_and_temp_files()
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        err_log = BASE_DIR / "work" / "launcher_error.log"
+        err_log.parent.mkdir(parents=True, exist_ok=True)
+        err_log.write_text(traceback.format_exc(), encoding="utf-8")
+        raise

@@ -36,16 +36,32 @@ def is_cuda_available() -> bool:
 
 
 def _get_model(model_size: str, device: str, compute_type: str) -> WhisperModel:
-    """Load or return a cached WhisperModel for (model_size, device, compute_type)."""
+    """Load or return a cached WhisperModel for (model_size, device, compute_type), preferring local offline cache first."""
     key = (model_size, device, compute_type)
     with _MODEL_LOCK:
         if key not in _MODEL_CACHE:
             logger.info("Loading Whisper model %s on %s (%s)", model_size, device, compute_type)
-            _MODEL_CACHE[key] = WhisperModel(
-                model_size,
-                device=device,
-                compute_type=compute_type,
-            )
+            try:
+                _MODEL_CACHE[key] = WhisperModel(
+                    model_size,
+                    device=device,
+                    compute_type=compute_type,
+                    local_files_only=True,
+                )
+            except Exception as local_exc:
+                logger.info("Local cache miss for Whisper %s (%s); trying download...", model_size, local_exc)
+                try:
+                    _MODEL_CACHE[key] = WhisperModel(
+                        model_size,
+                        device=device,
+                        compute_type=compute_type,
+                        local_files_only=False,
+                    )
+                except Exception as net_exc:
+                    raise RuntimeError(
+                        f"Модель Whisper '{model_size}' не найдена в локальном кэше и недоступна без интернета. "
+                        "Для работы полностью офлайн отключите опцию субтитров или загрузите модель один раз при наличии сети."
+                    ) from net_exc
         return _MODEL_CACHE[key]
 
 

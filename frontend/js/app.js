@@ -1485,12 +1485,13 @@ function setupStudioControls() {
   };
   $('btnOpenOutputTop').addEventListener('click', handleOpenFolder);
   $('btnOpenOutputBottom').addEventListener('click', handleOpenFolder);
-
-  const swLead = $('switchToLeadRadar');
-  if (swLead) {
-    swLead.href = `${window.location.protocol}//${window.location.hostname}:8000`;
-  }
 }
+
+window.addEventListener('pagehide', () => {
+  try {
+    navigator.sendBeacon('/api/cleanup-temp');
+  } catch {}
+});
 
 initHealth();
 setupUploadScreen();
