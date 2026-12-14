@@ -18,6 +18,7 @@ namespace ShortCutStudioLauncher
             string uvicornPkg = Path.Combine(baseDir, ".venv", "Lib", "site-packages", "uvicorn");
             string installBat = Path.Combine(baseDir, "install.bat");
             string errLog = Path.Combine(baseDir, "work", "launcher_error.log");
+            string appLog = Path.Combine(baseDir, "work", "app.log");
 
             if (!File.Exists(desktopPy))
             {
@@ -109,9 +110,10 @@ namespace ShortCutStudioLauncher
                     string details = "Проверьте окружение .venv и повторите запуск.";
                     try
                     {
-                        if (File.Exists(errLog))
+                        string logFile = File.Exists(errLog) ? errLog : (File.Exists(appLog) ? appLog : null);
+                        if (logFile != null)
                         {
-                            string raw = File.ReadAllText(errLog, Encoding.UTF8);
+                            string raw = File.ReadAllText(logFile, Encoding.UTF8);
                             if (!string.IsNullOrWhiteSpace(raw))
                             {
                                 details = raw.Length > 900 ? raw.Substring(raw.Length - 900) : raw;

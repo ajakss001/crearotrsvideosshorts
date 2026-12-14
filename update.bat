@@ -25,10 +25,16 @@ if %errorlevel% == 0 (
 echo [INFO] Downloading latest release archive from GitHub...
 powershell -NoProfile -Command ^
   "$ErrorActionPreference='Stop'; " ^
+  "$ProgressPreference='SilentlyContinue'; " ^
   "$tmpZip = Join-Path $env:TEMP 'shortscut_update.zip'; " ^
   "$tmpDir = Join-Path $env:TEMP 'shortscut_update_dir'; " ^
   "if (Test-Path $tmpDir) { Remove-Item $tmpDir -Recurse -Force }; " ^
-  "Invoke-WebRequest -Uri '%ZIP_URL%' -OutFile $tmpZip -UseBasicParsing; " ^
+  "if (Get-Command curl.exe -ErrorAction SilentlyContinue) { " ^
+  "  & curl.exe -L --fail --retry 2 -o $tmpZip '%ZIP_URL%'; " ^
+  "  if ($LASTEXITCODE -ne 0) { throw 'curl download failed' } " ^
+  "} else { " ^
+  "  Invoke-WebRequest -Uri '%ZIP_URL%' -OutFile $tmpZip -UseBasicParsing; " ^
+  "}; " ^
   "Expand-Archive -Path $tmpZip -DestinationPath $tmpDir -Force; " ^
   "$src = (Get-ChildItem $tmpDir -Directory | Select-Object -First 1).FullName; " ^
   "$keep = @('.venv', 'bin', 'uploads', 'output', 'work', '.git'); " ^
