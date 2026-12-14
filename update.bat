@@ -3,8 +3,16 @@ chcp 65001 >nul
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
-if exist "%~dp0installer\updater_ui.ps1" (
-    powershell -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "%~dp0installer\updater_ui.ps1" -AppDir "%~dp0"
+set "APP_DIR=%~dp0"
+if "%APP_DIR:~-1%"=="\" set "APP_DIR=%APP_DIR:~0,-1%"
+
+if exist "%APP_DIR%\installer\updater_ui.ps1" (
+    powershell -NoProfile -ExecutionPolicy Bypass -STA -File "%APP_DIR%\installer\updater_ui.ps1" -AppDir "%APP_DIR%"
+    if errorlevel 1 (
+        echo.
+        echo [ERROR] Updater failed with code %errorlevel%.
+        pause
+    )
     exit /b %errorlevel%
 )
 

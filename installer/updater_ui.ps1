@@ -11,6 +11,16 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
 
+# Hide only the parent console window so the WinForms dialog stays visible and crisp
+try {
+    Add-Type -Name NativeWin -Namespace ShortCutUpdater -MemberDefinition @'
+        [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+'@
+    $hwnd = [ShortCutUpdater.NativeWin]::GetConsoleWindow()
+    if ($hwnd -ne [IntPtr]::Zero) { [void][ShortCutUpdater.NativeWin]::ShowWindow($hwnd, 0) }
+} catch {}
+
 Set-Location $AppDir
 
 $RepoUrl = 'https://github.com/ajakss001/crearotrsvideosshorts.git'
