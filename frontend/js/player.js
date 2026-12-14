@@ -99,6 +99,16 @@ export class StudioPlayer {
     bindOverlayPointer(bannerOverlay, 'banner');
     bindOverlayPointer(subtitleOverlay, 'subtitle');
 
+    const { splitDividerHandle } = this.els;
+    if (splitDividerHandle) {
+      splitDividerHandle.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        this.dragMode = 'split_divider';
+        previewFrame.setPointerCapture(e.pointerId);
+      });
+    }
+
     // Horizontal drag on video background to pan crop X-offset
     previewFrame.addEventListener('pointerdown', (e) => {
       const { crop } = this.getState();
@@ -114,6 +124,12 @@ export class StudioPlayer {
       const rect = previewFrame.getBoundingClientRect();
       const fw = rect.width || 360;
       const fh = rect.height || 640;
+
+      if (this.dragMode === 'split_divider') {
+        const ratio = Math.max(0.2, Math.min(0.65, (e.clientY - rect.top) / fh));
+        this.cb.onSplitDrag?.(Number(ratio.toFixed(2)), false);
+        return;
+      }
 
       if (this.dragMode === 'video_x') {
         const dx = e.clientX - this.dragStartX;
@@ -158,6 +174,9 @@ export class StudioPlayer {
       if (this.dragMode === 'overlay' || this.dragMode === 'resize') {
         this._showSnapGuides(null, null);
         this.cb.onOverlayTransform?.({ target: this.dragTarget, commit: true });
+      } else if (this.dragMode === 'split_divider') {
+        const st = this.getState();
+        this.cb.onSplitDrag?.(st.crop?.streamer?.split_ratio ?? 0.38, true);
       }
       this.dragMode = null;
       this.dragTarget = null;
@@ -199,15 +218,88 @@ export class StudioPlayer {
     }
   }
 
+  _applyRectToVideo(videoEl, paneEl, rect, mirrorScale, project) {
+    if (!videoEl || !paneEl || !rect) return;
+    const pw = paneEl.clientWidth || 360;
+    const ph = paneEl.clientHeight || 320;
+    const boxAspect = pw / Math.max(1, ph);
+
+    const srcW = videoEl.videoWidth || project?.width || 1920;
+    const srcH = videoEl.videoHeight || project?.height || 1080;
+    const vidAspect = srcW / Math.max(1, srcH);
+
+    const rw = Math.max(0.05, Number(rect.w || 1));
+    const rh = Math.max(0.05, Number(rect.h || 1));
+    const rx = Math.max(0, Number(rect.x || 0));
+    const ry = Math.max(0, Number(rect.y || 0));
+
+    const cropAspect = (rw / rh) * vidAspect;
+    let vidW;
+    let vidH;
+    if (cropAspect >= boxAspect) {
+      vidH = ph / rh;
+      vidW = vidH * vidAspect;
+    } else {
+      vidW = pw / rw;
+      vidH = vidW / vidAspect;
+    }
+
+    const left = pw * 0.5 - (rx + rw * 0.5) * vidW;
+    const top = ph * 0.5 - (ry + rh * 0.5) * vidH;
+
+    videoEl.style.position = 'absolute';
+    videoEl.style.maxWidth = 'none';
+    videoEl.style.maxHeight = 'none';
+    videoEl.style.width = `${vidW.toFixed(1)}px`;
+    videoEl.style.height = `${vidH.toFixed(1)}px`;
+    videoEl.style.left = `${left.toFixed(1)}px`;
+    videoEl.style.top = `${top.toFixed(1)}px`;
+    videoEl.style.objectFit = 'fill';
+    videoEl.style.transform = mirrorScale < 0 ? 'scaleX(-1)' : '';
+  }
+
   applyCropPreview() {
-    const { crop, effects, audio } = this.getState();
-    const { mainVideo, bgBlurVideo, autotrackGuide, previewFrame, cropModeBadge, bannerOverlay } = this.els;
+    const { crop, effects, audio, project } = this.getState();
+    const {
+      mainVideo,
+      bgBlurVideo,
+      streamerTopPane,
+      streamerBotPane,
+      splitDividerHandle,
+      autotrackGuide,
+      previewFrame,
+      cropModeBadge,
+      bannerOverlay,
+    } = this.els;
 
     mainVideo.classList.remove('mode-blur', 'mode-fit-black', 'mode-split-bottom');
-    bgBlurVideo.classList.remove('mode-split-top');
+    bgBlurVideo.classList.remove('mode-split-top', 'mode-streamer-cam');
     bgBlurVideo.classList.add('hidden');
     autotrackGuide.classList.add('hidden');
     previewFrame.classList.remove('draggable');
+    if (splitDividerHandle) splitDividerHandle.classList.add('hidden');
+
+    // Reset panes and video inline geometry used by streamer_layout
+    if (streamerTopPane) {
+      streamerTopPane.style.top = '0';
+      streamerTopPane.style.height = '100%';
+      streamerTopPane.style.bottom = '0';
+    }
+    if (streamerBotPane) {
+      streamerBotPane.style.top = '0';
+      streamerBotPane.style.height = '100%';
+      streamerBotPane.style.bottom = '0';
+    }
+    for (const v of [mainVideo, bgBlurVideo]) {
+      v.style.position = '';
+      v.style.width = '';
+      v.style.height = '';
+      v.style.left = '';
+      v.style.top = '';
+      v.style.maxWidth = '';
+      v.style.maxHeight = '';
+      v.style.objectFit = '';
+    }
 
     const xPct = ((crop.x_offset + 1) * 0.5) * 100;
     const yPct = ((crop.y_offset + 1) * 0.5) * 100;
@@ -217,7 +309,35 @@ export class StudioPlayer {
     mainVideo.style.transform = `scale(${mirrorScale * zoom}, ${zoom})`;
     mainVideo.style.objectPosition = `${xPct.toFixed(1)}% ${yPct.toFixed(1)}%`;
 
-    if (crop.mode === 'blur_bg') {
+    if (crop.mode === 'streamer_layout') {
+      const stCfg = crop.streamer || {};
+      const split = Math.max(0.2, Math.min(0.65, Number(stCfg.split_ratio ?? 0.38)));
+      const splitPct = split * 100;
+
+      if (streamerTopPane) {
+        streamerTopPane.style.top = '0';
+        streamerTopPane.style.height = `${splitPct.toFixed(1)}%`;
+        streamerTopPane.style.bottom = 'auto';
+      }
+      if (streamerBotPane) {
+        streamerBotPane.style.top = `${splitPct.toFixed(1)}%`;
+        streamerBotPane.style.height = `${(100 - splitPct).toFixed(1)}%`;
+        streamerBotPane.style.bottom = '0';
+      }
+      if (splitDividerHandle) {
+        splitDividerHandle.classList.remove('hidden');
+        splitDividerHandle.style.top = `${splitPct.toFixed(1)}%`;
+      }
+
+      bgBlurVideo.classList.remove('hidden');
+      bgBlurVideo.classList.add('mode-streamer-cam');
+      bgBlurVideo.currentTime = mainVideo.currentTime;
+      if (!mainVideo.paused) bgBlurVideo.play().catch(() => {});
+
+      this._applyRectToVideo(bgBlurVideo, streamerTopPane, stCfg.webcam_rect, mirrorScale, project);
+      this._applyRectToVideo(mainVideo, streamerBotPane, stCfg.content_rect, mirrorScale, project);
+      cropModeBadge.textContent = `Вебка + Видео (${Math.round(splitPct)}% / ${Math.round(100 - splitPct)}%)`;
+    } else if (crop.mode === 'blur_bg') {
       mainVideo.classList.add('mode-blur');
       mainVideo.style.transform = `scale(${mirrorScale}, 1)`;
       mainVideo.style.objectPosition = '50% 50%';

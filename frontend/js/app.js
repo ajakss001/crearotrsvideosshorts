@@ -9,6 +9,7 @@ import {
   openLocalVideo,
   openOutputFolder,
   pickLocalVideo,
+  previewStreamerSwitches,
   startAnalyze,
   startRender,
   startTranscribe,
@@ -17,6 +18,7 @@ import {
   uploadMusic,
   uploadVideo,
 } from './api.js';
+import { StreamerLayoutEditor } from './layout_editor.js';
 import { StudioPlayer } from './player.js';
 import { renderWordsEditor } from './subtitles.js';
 import { StudioTimeline } from './timeline.js';
@@ -55,6 +57,15 @@ const state = {
     fps: 30,
     upscale_4k: false,
     upscale_sharpness: 0.35,
+    streamer: {
+      webcam_rect: { x: 0.02, y: 0.04, w: 0.30, h: 0.38 },
+      content_rect: { x: 0.16, y: 0.04, w: 0.68, h: 0.92 },
+      split_ratio: 0.38,
+      smart_switch: true,
+      transition_mode: 'smooth',
+      transition_duration: 0.35,
+      pause_sensitivity: 2.4,
+    },
   },
   silence: {
     enabled: true,
@@ -167,6 +178,9 @@ const player = new StudioPlayer(
   {
     mainVideo: $('mainVideo'),
     bgBlurVideo: $('bgBlurVideo'),
+    streamerTopPane: $('streamerTopPane'),
+    streamerBotPane: $('streamerBotPane'),
+    splitDividerHandle: $('splitDividerHandle'),
     previewFrame: $('previewFrame'),
     snapGuideX: $('snapGuideX'),
     snapGuideY: $('snapGuideY'),
@@ -188,6 +202,13 @@ const player = new StudioPlayer(
       $('cropXOffset').value = String(newOffset);
       $('cropXVal').textContent = newOffset.toFixed(2);
       player.applyCropPreview();
+    },
+    onSplitDrag: (ratio, commit) => {
+      state.crop.streamer.split_ratio = ratio;
+      $('streamerSplitRatio').value = String(Math.round(ratio * 100));
+      $('streamerSplitVal').textContent = String(Math.round(ratio * 100));
+      player.applyCropPreview();
+      if (commit) pushHistory();
     },
     onOverlayTransform: (ev) => {
       if (ev.commit) {
@@ -244,7 +265,24 @@ const player = new StudioPlayer(
           sfxMarkers: state.effects.sfx_markers,
         });
       }
+      layoutEditor?.syncVideoTime(t);
     },
+  }
+);
+
+const layoutEditor = new StreamerLayoutEditor(
+  {
+    panel: $('streamerLayoutPanel'),
+    container: $('layoutEditorBox'),
+    sourceVideo: $('layoutSourceVideo'),
+    webcamBox: $('webcamRectBox'),
+    contentBox: $('contentRectBox'),
+  },
+  () => state.crop.streamer,
+  (rectKey, nextRect, commit) => {
+    state.crop.streamer[rectKey] = nextRect;
+    player.applyCropPreview();
+    if (commit) pushHistory();
   }
 );
 
@@ -273,6 +311,9 @@ function applyPresetDefaults(preset) {
   state.preset = preset;
   if (preset === 'gameplay') {
     state.crop.mode = 'center';
+    state.silence.enabled = false;
+  } else if (preset === 'streamer') {
+    state.crop.mode = 'streamer_layout';
     state.silence.enabled = false;
   } else {
     state.crop.mode = 'autotrack';
@@ -333,6 +374,25 @@ function syncInspectorFromState() {
   $('xOffsetRow').classList.toggle('hidden', !panMode);
   $('yOffsetRow').classList.toggle('hidden', !panMode);
   $('zoomRow').classList.toggle('hidden', !['center', 'zoom_pan'].includes(state.crop.mode));
+
+  const isStreamer = state.crop.mode === 'streamer_layout';
+  $('streamerLayoutPanel').classList.toggle('hidden', !isStreamer);
+  if (state.crop.streamer) {
+    const stCfg = state.crop.streamer;
+    $('streamerSplitRatio').value = String(Math.round(stCfg.split_ratio * 100));
+    $('streamerSplitVal').textContent = String(Math.round(stCfg.split_ratio * 100));
+    $('streamerSmartSwitch').checked = Boolean(stCfg.smart_switch);
+    $('streamerSmartOptions').classList.toggle('hidden', !stCfg.smart_switch);
+    $('streamerTransDur').value = String(stCfg.transition_duration);
+    $('streamerTransDurVal').textContent = Number(stCfg.transition_duration).toFixed(2);
+    $('streamerTransDurRow').classList.toggle('hidden', stCfg.transition_mode !== 'smooth');
+    $('streamerPauseSens').value = String(stCfg.pause_sensitivity);
+    $('streamerPauseSensVal').textContent = Number(stCfg.pause_sensitivity).toFixed(1);
+    document.querySelectorAll('#streamerTransMode .seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.val === stCfg.transition_mode);
+    });
+    layoutEditor.syncFromState();
+  }
 
   document.querySelectorAll('#cropModeGroup .seg-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.val === state.crop.mode);
@@ -458,7 +518,7 @@ function setupUploadScreen() {
 
     const payload = {
       project_id: state.project.project_id,
-      preset: state.preset,
+      preset: state.preset === 'gameplay' ? 'gameplay' : 'talking',
       enable_subtitles: state.enableSubtitles,
       model_size: $('whisperModel').value,
       language: $('whisperLang').value,
@@ -513,6 +573,7 @@ async function openStudio() {
   $('btnNewProject').classList.remove('hidden');
 
   player.loadSource(state.project.media_url);
+  layoutEditor.loadSource(state.project.media_url);
   syncInspectorFromState();
 
   if (timeline) {
@@ -1182,6 +1243,74 @@ function setupStudioControls() {
     const v = Number(e.target.value);
     state.crop.upscale_sharpness = v;
     $('cropUpscaleSharpVal').textContent = v.toFixed(2);
+  });
+
+  // Twitch Streamer Layout & Smart Pause-to-Webcam Controls
+  const cornerPresets = {
+    tl: { x: 0.02, y: 0.04, w: 0.28, h: 0.36 },
+    bl: { x: 0.02, y: 0.60, w: 0.28, h: 0.36 },
+    tr: { x: 0.70, y: 0.04, w: 0.28, h: 0.36 },
+    br: { x: 0.70, y: 0.60, w: 0.28, h: 0.36 },
+  };
+  document.querySelectorAll('.corner-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rect = cornerPresets[btn.dataset.corner];
+      if (!rect) return;
+      pushHistory();
+      state.crop.streamer.webcam_rect = { ...rect };
+      layoutEditor.syncFromState();
+      player.applyCropPreview();
+    });
+  });
+  $('streamerSplitRatio').addEventListener('input', (e) => {
+    const pct = Number(e.target.value);
+    state.crop.streamer.split_ratio = Number((pct / 100).toFixed(2));
+    $('streamerSplitVal').textContent = String(pct);
+    player.applyCropPreview();
+  });
+  $('streamerSmartSwitch').addEventListener('change', (e) => {
+    pushHistory();
+    state.crop.streamer.smart_switch = e.target.checked;
+    $('streamerSmartOptions').classList.toggle('hidden', !e.target.checked);
+  });
+  setupSegmented('streamerTransMode', (val) => {
+    pushHistory();
+    state.crop.streamer.transition_mode = val;
+    $('streamerTransDurRow').classList.toggle('hidden', val !== 'smooth');
+  });
+  $('streamerTransDur').addEventListener('input', (e) => {
+    const v = Number(e.target.value);
+    state.crop.streamer.transition_duration = v;
+    $('streamerTransDurVal').textContent = v.toFixed(2);
+  });
+  $('streamerPauseSens').addEventListener('input', (e) => {
+    const v = Number(e.target.value);
+    state.crop.streamer.pause_sensitivity = v;
+    $('streamerPauseSensVal').textContent = v.toFixed(1);
+  });
+  $('btnTestStreamerSwitch').addEventListener('click', async () => {
+    const clip = getActiveClip();
+    if (!state.project || !clip) return;
+    $('btnTestStreamerSwitch').disabled = true;
+    $('streamerSwitchStatus').textContent = 'Анализ пауз...';
+    try {
+      const res = await previewStreamerSwitches({
+        project_id: state.project.project_id,
+        clip_start: clip.start,
+        clip_end: clip.end,
+        streamer: state.crop.streamer,
+      });
+      if (!res.count) {
+        $('streamerSwitchStatus').textContent = 'Пауз видео не найдено (попробуйте поднять чувствительность)';
+      } else {
+        const listStr = res.intervals.map(([s, e]) => `${s.toFixed(1)}–${e.toFixed(1)}s`).join(', ');
+        $('streamerSwitchStatus').textContent = `Найдено переходов на вебку: ${res.count} (${listStr})`;
+      }
+    } catch (err) {
+      $('streamerSwitchStatus').textContent = `Ошибка: ${err.message}`;
+    } finally {
+      $('btnTestStreamerSwitch').disabled = false;
+    }
   });
 
   // CapCut Speed, Filter, Top Banner & Safe Zone

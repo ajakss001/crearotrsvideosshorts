@@ -72,6 +72,15 @@ export async function analyzeHook(payload) {
   return _parseJson(res, 'Ошибка анализа хука');
 }
 
+export async function previewStreamerSwitches(payload) {
+  const res = await fetch('/api/preview-streamer-switches', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return _parseJson(res, 'Ошибка анализа пауз и переходов на вебку');
+}
+
 export async function getSfxList() {
   const res = await fetch('/api/sfx');
   return _parseJson(res, 'Ошибка загрузки списка SFX');

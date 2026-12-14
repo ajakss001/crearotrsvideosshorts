@@ -34,10 +34,12 @@ from .models import (
     HookAnalyzeRequest,
     LocalPathRequest,
     RenderRequest,
+    StreamerPreviewRequest,
     TranscribeRequest,
 )
 from .renderer import probe_video, render_clip
 from .sfx import SFX_CATALOG, detect_music_beats, ensure_sfx_file, extract_waveform_peaks
+from .tracker import compute_streamer_switch_intervals
 from .transcriber import is_cuda_available, transcribe_video
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -318,6 +320,26 @@ def analyze_hook_endpoint(req: HookAnalyzeRequest) -> dict[str, Any]:
         words=req.words,
         banner_text=req.banner_text,
     )
+
+
+@app.post("/api/preview-streamer-switches")
+def preview_streamer_switches(req: StreamerPreviewRequest) -> dict[str, Any]:
+    """Detect intervals where main video pauses and host speaks on webcam."""
+    proj = _PROJECTS.get(req.project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Проект не найден")
+    intervals = compute_streamer_switch_intervals(
+        proj["video_path"],
+        clip_start=req.clip_start,
+        clip_end=req.clip_end,
+        webcam_rect=req.streamer.webcam_rect,
+        content_rect=req.streamer.content_rect,
+        pause_sensitivity=req.streamer.pause_sensitivity,
+    )
+    return {
+        "intervals": [[s, e] for s, e in intervals],
+        "count": len(intervals),
+    }
 
 
 @app.get("/api/sfx")

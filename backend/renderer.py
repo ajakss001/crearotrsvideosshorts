@@ -15,7 +15,7 @@ from .models import ClipItem, EditEffectsSettings, LumetriSettings, RenderReques
 from .sfx import ensure_sfx_file
 from .silence import compute_kept_segments, detect_silences, remap_words_for_segments
 from .subtitles import generate_ass_subtitles, generate_banner_ass
-from .tracker import compute_autotrack_crop_x
+from .tracker import compute_autotrack_crop_x, compute_streamer_switch_intervals
 
 logger = logging.getLogger(__name__)
 
@@ -484,6 +484,92 @@ def render_clip(
             "pad=1080:960:(ow-iw)/2:(oh-ih)/2:black[vbot]"
         )
         filter_parts.append("[vtop][vbot]vstack=inputs=2[vframed]")
+    elif mode == "streamer_layout":
+        st_cfg = req.crop.streamer
+
+        def _crop_box(rect_obj) -> tuple[int, int, int, int]:
+            rx = max(0.0, min(0.95, float(rect_obj.x)))
+            ry = max(0.0, min(0.95, float(rect_obj.y)))
+            rw = max(0.05, min(1.0 - rx, float(rect_obj.w)))
+            rh = max(0.05, min(1.0 - ry, float(rect_obj.h)))
+            px = max(0, min(src_w - 4, int(round(rx * src_w / 2.0)) * 2))
+            py = max(0, min(src_h - 4, int(round(ry * src_h / 2.0)) * 2))
+            pw = max(4, min(src_w - px, int(round(rw * src_w / 2.0)) * 2))
+            ph = max(4, min(src_h - py, int(round(rh * src_h / 2.0)) * 2))
+            return px, py, pw, ph
+
+        wx, wy, ww, wh = _crop_box(st_cfg.webcam_rect)
+        cx, cy, cw, ch = _crop_box(st_cfg.content_rect)
+        top_h = max(320, min(1280, int(round(1920 * float(st_cfg.split_ratio) / 2.0)) * 2))
+        bot_h = 1920 - top_h
+
+        switch_intervals: list[tuple[float, float]] = []
+        if st_cfg.smart_switch:
+            if progress_cb:
+                progress_cb(15.0, f"{clip.title}: поиск пауз видео (переход на вебку)...")
+            switch_intervals = compute_streamer_switch_intervals(
+                video_path,
+                clip_start=clip_start,
+                clip_end=clip_end,
+                webcam_rect=st_cfg.webcam_rect,
+                content_rect=st_cfg.content_rect,
+                pause_sensitivity=st_cfg.pause_sensitivity,
+                kept_segments=kept_segments,
+            )
+
+        if switch_intervals:
+            filter_parts.append(f"{v_label}split=3[vw_src][vc_src][vw_full_src]")
+        else:
+            filter_parts.append(f"{v_label}split=2[vw_src][vc_src]")
+
+        filter_parts.append(
+            f"[vw_src]crop={ww}:{wh}:{wx}:{wy},"
+            f"scale=1080:{top_h}:force_original_aspect_ratio=increase,"
+            f"crop=1080:{top_h}[vtop_cam]"
+        )
+        filter_parts.append(
+            f"[vc_src]crop={cw}:{ch}:{cx}:{cy},"
+            f"scale=1080:{bot_h}:force_original_aspect_ratio=increase,"
+            f"crop=1080:{bot_h}[vbot_vid]"
+        )
+
+        if switch_intervals:
+            filter_parts.append("[vtop_cam][vbot_vid]vstack=inputs=2[vsplit]")
+            filter_parts.append(
+                f"[vw_full_src]crop={ww}:{wh}:{wx}:{wy},"
+                f"scale=1080:1920:force_original_aspect_ratio=increase,"
+                f"crop=1080:1920[vcamfull]"
+            )
+            trans_d = float(st_cfg.transition_duration or 0.0)
+            if st_cfg.transition_mode == "cut" or trans_d <= 0.04:
+                en_expr = "+".join(f"between(t,{s:.2f},{e:.2f})" for s, e in switch_intervals)
+                filter_parts.append(f"[vsplit][vcamfull]overlay=0:0:enable='{en_expr}'[vframed]")
+            else:
+                n_sw = len(switch_intervals)
+                if n_sw > 1:
+                    sp_lbls = "".join(f"[vcf{i}]" for i in range(n_sw))
+                    filter_parts.append(f"[vcamfull]split={n_sw}{sp_lbls}")
+                    cam_srcs = [f"[vcf{i}]" for i in range(n_sw)]
+                else:
+                    cam_srcs = ["[vcamfull]"]
+
+                cur_base = "[vsplit]"
+                for i, (s, e) in enumerate(switch_intervals):
+                    seg_len = max(0.2, e - s)
+                    d_fade = min(trans_d, seg_len * 0.42)
+                    fo_st = max(s, e - d_fade)
+                    filter_parts.append(
+                        f"{cam_srcs[i]}trim=start={s:.2f}:end={e:.2f},format=yuva420p,"
+                        f"fade=t=in:st={s:.2f}:d={d_fade:.2f}:alpha=1,"
+                        f"fade=t=out:st={fo_st:.2f}:d={d_fade:.2f}:alpha=1[vcov{i}]"
+                    )
+                    out_lbl = "[vframed]" if i == n_sw - 1 else f"[vsw_tmp{i}]"
+                    filter_parts.append(
+                        f"{cur_base}[vcov{i}]overlay=0:0:eof_action=pass:enable='between(t,{s:.2f},{e:.2f})'{out_lbl}"
+                    )
+                    cur_base = out_lbl
+        else:
+            filter_parts.append("[vtop_cam][vbot_vid]vstack=inputs=2[vframed]")
     else:
         scale_chain = (
             f"{v_label}scale=w='if(gte(iw/ih,1080/1920),-2,1080)':"
@@ -527,7 +613,7 @@ def render_clip(
             out_duration,
             clip_work_dir,
             skip_sharpen=(req.crop.upscale_4k or mode == "blur_bg"),
-            allow_motion_zoom=(mode != "blur_bg"),
+            allow_motion_zoom=(mode not in ("blur_bg", "streamer_layout")),
         )
     )
 

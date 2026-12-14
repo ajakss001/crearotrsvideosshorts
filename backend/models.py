@@ -56,10 +56,33 @@ class SubtitleStyle(BaseModel):
     segment_overrides: list[SubtitleSegmentOverride] = Field(default_factory=list)
 
 
+class NormRect(BaseModel):
+    """Normalized [0..1] crop rectangle inside source 16:9 frame."""
+
+    x: float = Field(default=0.0, ge=0.0, le=1.0)
+    y: float = Field(default=0.0, ge=0.0, le=1.0)
+    w: float = Field(default=1.0, ge=0.05, le=1.0)
+    h: float = Field(default=1.0, ge=0.05, le=1.0)
+
+
+class StreamerLayoutSettings(BaseModel):
+    """Twitch-style Webcam + Video vertical layout and smart pause-to-webcam switching."""
+
+    webcam_rect: NormRect = Field(default_factory=lambda: NormRect(x=0.02, y=0.04, w=0.30, h=0.38))
+    content_rect: NormRect = Field(default_factory=lambda: NormRect(x=0.16, y=0.04, w=0.68, h=0.92))
+    split_ratio: float = Field(default=0.38, ge=0.20, le=0.65)
+    smart_switch: bool = True
+    transition_mode: Literal["cut", "smooth"] = "smooth"
+    transition_duration: float = Field(default=0.35, ge=0.0, le=1.2)
+    pause_sensitivity: float = Field(default=2.4, ge=0.5, le=12.0)
+
+
 class CropSettings(BaseModel):
     """Vertical 9:16 framing, zoom/pan, mirror, 4K upscale, and output framerate settings."""
 
-    mode: Literal["center", "autotrack", "blur_bg", "fit_black", "split_top", "zoom_pan"] = "center"
+    mode: Literal[
+        "center", "autotrack", "blur_bg", "fit_black", "split_top", "zoom_pan", "streamer_layout"
+    ] = "center"
     x_offset: float = Field(default=0.0, ge=-1.0, le=1.0)
     y_offset: float = Field(default=0.0, ge=-1.0, le=1.0)
     zoom: float = Field(default=1.0, ge=1.0, le=2.5)
@@ -67,6 +90,7 @@ class CropSettings(BaseModel):
     fps: Literal[30, 60] = 30
     upscale_4k: bool = False
     upscale_sharpness: float = Field(default=0.35, ge=0.0, le=1.0)
+    streamer: StreamerLayoutSettings = Field(default_factory=StreamerLayoutSettings)
 
 
 class SilenceSettings(BaseModel):
@@ -156,6 +180,15 @@ class HookAnalyzeRequest(BaseModel):
     clip_end: float = Field(gt=0.0)
     words: list[WordItem] = Field(default_factory=list)
     banner_text: str = ""
+
+
+class StreamerPreviewRequest(BaseModel):
+    """Request payload for previewing smart pause-to-webcam switch intervals."""
+
+    project_id: str
+    clip_start: float = Field(ge=0.0)
+    clip_end: float = Field(gt=0.0)
+    streamer: StreamerLayoutSettings = Field(default_factory=StreamerLayoutSettings)
 
 
 class AnalyzeRequest(BaseModel):

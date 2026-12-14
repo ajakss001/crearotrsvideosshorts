@@ -1422,3 +1422,144 @@ textarea#fxBannerText {
   opacity: 0.35;
   cursor: not-allowed;
 }
+
+/* Twitch-Style Streamer Layout Editor & Split Preview */
+.preset-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.streamer-pane {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+#streamerTopPane {
+  z-index: 2;
+}
+
+#streamerBotPane {
+  z-index: 1;
+}
+
+.split-divider-handle {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 38%;
+  height: 18px;
+  transform: translateY(-50%);
+  z-index: 6;
+  cursor: ns-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.split-divider-handle::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.split-pill {
+  position: relative;
+  z-index: 1;
+  background: #ffffff;
+  color: #111827;
+  border-radius: 999px;
+  padding: 1px 12px;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 2px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+}
+
+.streamer-panel {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid #2b3854;
+}
+
+.layout-editor-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #05080f;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid #334155;
+  user-select: none;
+}
+
+.layout-editor-box video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.le-box {
+  position: absolute;
+  cursor: move;
+  box-sizing: border-box;
+  touch-action: none;
+}
+
+.le-content {
+  border: 2px solid #00e5ff;
+  background: rgba(0, 229, 255, 0.10);
+  z-index: 2;
+}
+
+.le-webcam {
+  border: 2px solid #ff4db8;
+  background: rgba(255, 77, 184, 0.14);
+  z-index: 3;
+}
+
+.le-tag {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.le-content .le-tag {
+  background: #00e5ff;
+  color: #09111d;
+}
+
+.le-webcam .le-tag {
+  background: #ff4db8;
+  color: #ffffff;
+}
+
+.le-resize {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  background: #ffffff;
+  border: 1px solid #09111d;
+  cursor: nwse-resize;
+}
+
+.corner-presets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  margin-top: 8px;
+}

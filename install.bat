@@ -77,8 +77,8 @@ if errorlevel 1 (
     exit /b 1
 )
 
-:: 5. Create Desktop shortcut for 1-click launch
-powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\ShortCut Studio.lnk'); $s.TargetPath = '%~dp0start.bat'; $s.WorkingDirectory = '%~dp0'; $s.Description = 'ShortCut Studio 9:16 AI Video Editor'; $s.Save()" >nul 2>&1
+:: 5. Create Desktop shortcut for 1-click PC App launch (silent, no console)
+powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\ShortCut Studio.lnk'); $s.TargetPath = 'wscript.exe'; $s.Arguments = '\"%~dp0ShortCutStudio.vbs\"'; $s.WorkingDirectory = '%~dp0'; $s.Description = 'ShortCut Studio 9:16 AI Video Editor'; $s.Save()" >nul 2>&1
 echo [OK] Desktop shortcut created: ShortCut Studio.lnk
 
 echo.

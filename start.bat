@@ -93,12 +93,14 @@ if not exist ".venv\.deps_installed" (
     echo installed> ".venv\.deps_installed"
 )
 
-:: 4. Open browser once server responds, then start FastAPI
+:: 4. Launch native PC Desktop App window (without browser tabs)
 set HF_HUB_DISABLE_XET=1
 set HF_HUB_DISABLE_SYMLINKS_WARNING=1
 set HF_HUB_DOWNLOAD_TIMEOUT=60
-echo [INFO] Starting ShortCut Studio at http://localhost:8000 ...
-start "" /b powershell -NoProfile -WindowStyle Hidden -Command "for ($i=0; $i -lt 60; $i++) { try { $c = New-Object Net.Sockets.TcpClient('127.0.0.1', 8000); $c.Close(); Start-Process 'http://localhost:8000'; break } catch { Start-Sleep -Milliseconds 500 } }"
-
-python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
-pause
+echo [INFO] Launching ShortCut Studio PC App...
+if exist ".venv\Scripts\pythonw.exe" (
+    start "" ".venv\Scripts\pythonw.exe" desktop.py
+) else (
+    python desktop.py
+)
+exit /b 0

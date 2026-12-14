@@ -76,6 +76,12 @@
                 <div class="preset-title">Геймплей</div>
                 <div class="preset-desc">Аудио-всплески (эмоции/выстрелы), центр/ручной кроп</div>
               </label>
+              <label class="preset-card" data-preset="streamer">
+                <input type="radio" name="preset" value="streamer" />
+                <div class="preset-icon">🎥</div>
+                <div class="preset-title">Стрим (Вебка + Видео)</div>
+                <div class="preset-desc">Twitch-макет 9:16 + умный автотрекинг на вебку при паузе</div>
+              </label>
             </div>
           </section>
 
@@ -186,8 +192,15 @@
 
           <div class="viewport-wrapper">
             <div id="previewFrame" class="preview-9x16">
-              <video id="bgBlurVideo" class="video-bg-blur hidden" muted playsinline preload="auto"></video>
-              <video id="mainVideo" class="video-main" playsinline preload="auto"></video>
+              <div id="streamerTopPane" class="streamer-pane">
+                <video id="bgBlurVideo" class="video-bg-blur hidden" muted playsinline preload="auto"></video>
+              </div>
+              <div id="streamerBotPane" class="streamer-pane">
+                <video id="mainVideo" class="video-main" playsinline preload="auto"></video>
+              </div>
+              <div id="splitDividerHandle" class="split-divider-handle hidden" title="Потяните, чтобы изменить пропорцию Вебка / Видео">
+                <span class="split-pill">⋮⋮⋮</span>
+              </div>
               <div id="snapGuideX" class="snap-guide snap-guide-x hidden"></div>
               <div id="snapGuideY" class="snap-guide snap-guide-y hidden"></div>
               <div id="autotrackGuide" class="autotrack-guide hidden">
@@ -471,11 +484,65 @@
                 <label>Режим кадрирования</label>
                 <div class="segmented segmented-wrap" id="cropModeGroup">
                   <button type="button" class="seg-btn active" data-val="center">Центр / X</button>
+                  <button type="button" class="seg-btn" data-val="streamer_layout">🎥 Вебка + Видео</button>
                   <button type="button" class="seg-btn" data-val="zoom_pan">Zoom &amp; Pan</button>
                   <button type="button" class="seg-btn" data-val="blur_bg">Размытый фон</button>
                   <button type="button" class="seg-btn" data-val="fit_black">Вписать (чёрный)</button>
                   <button type="button" class="seg-btn" data-val="split_top">Split (верх+низ)</button>
                   <button type="button" class="seg-btn" data-val="autotrack">Авто-трекинг</button>
+                </div>
+              </div>
+
+              <!-- Twitch-style Webcam + Content Layout Editor & Smart Pause-to-Webcam -->
+              <div id="streamerLayoutPanel" class="streamer-panel hidden">
+                <div class="muted-small" style="margin-bottom: 6px;">
+                  Перетащите розовую рамку на <strong>Вебку</strong>, а голубую на <strong>Видео</strong> (как в Twitch):
+                </div>
+                <div id="layoutEditorBox" class="layout-editor-box">
+                  <video id="layoutSourceVideo" muted playsinline preload="auto"></video>
+                  <div id="contentRectBox" class="le-box le-content">
+                    <span class="le-tag">Видео</span>
+                    <span class="le-resize"></span>
+                  </div>
+                  <div id="webcamRectBox" class="le-box le-webcam">
+                    <span class="le-tag">Вебка</span>
+                    <span class="le-resize"></span>
+                  </div>
+                </div>
+                <div class="corner-presets">
+                  <button type="button" class="btn btn-xs btn-ghost corner-btn" data-corner="tl">↖ Лево-верх</button>
+                  <button type="button" class="btn btn-xs btn-ghost corner-btn" data-corner="bl">↙ Лево-низ</button>
+                  <button type="button" class="btn btn-xs btn-ghost corner-btn" data-corner="tr">↗ Право-верх</button>
+                  <button type="button" class="btn btn-xs btn-ghost corner-btn" data-corner="br">↘ Право-низ</button>
+                </div>
+                <div class="form-row" style="margin-top: 8px;">
+                  <label for="streamerSplitRatio">Высота вебки сверху: <strong id="streamerSplitVal">38</strong>%</label>
+                  <input id="streamerSplitRatio" type="range" min="20" max="65" step="1" value="38" />
+                </div>
+                <label class="checkbox-inline" style="margin-top: 4px;">
+                  <input id="streamerSmartSwitch" type="checkbox" checked />
+                  <span>🎯 Умный автотрекинг: переходить на вебку, когда видео на паузе</span>
+                </label>
+                <div id="streamerSmartOptions">
+                  <div class="form-row" style="margin-top: 8px;">
+                    <label>Резкость перехода на ведущего и обратно</label>
+                    <div class="segmented" id="streamerTransMode">
+                      <button type="button" class="seg-btn" data-val="cut">⚡ Резко (кадр)</button>
+                      <button type="button" class="seg-btn active" data-val="smooth">🌊 Плавно</button>
+                    </div>
+                  </div>
+                  <div id="streamerTransDurRow" class="form-row">
+                    <label for="streamerTransDur">Длительность плавного перехода: <strong id="streamerTransDurVal">0.35</strong> сек</label>
+                    <input id="streamerTransDur" type="range" min="0.10" max="1.00" step="0.05" value="0.35" />
+                  </div>
+                  <div class="form-row">
+                    <label for="streamerPauseSens">Чувствительность паузы видео: <strong id="streamerPauseSensVal">2.4</strong></label>
+                    <input id="streamerPauseSens" type="range" min="0.8" max="8.0" step="0.2" value="2.4" />
+                  </div>
+                  <div class="form-row inline-split" style="align-items: center;">
+                    <button id="btnTestStreamerSwitch" class="btn btn-xs btn-secondary" type="button">🔍 Проверить переходы</button>
+                    <span id="streamerSwitchStatus" class="muted-small"></span>
+                  </div>
                 </div>
               </div>
               <div id="zoomRow" class="form-row">

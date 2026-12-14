@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import logging
-from typing import Optional
+import subprocess
+from typing import Any, Optional
 
 import cv2
 import numpy as np
+
+from .config import find_ffmpeg
 
 logger = logging.getLogger(__name__)
 
@@ -170,3 +173,172 @@ def compute_autotrack_crop_x(
         return _build_piecewise_x_expr(keyframes)
     finally:
         cap.release()
+
+
+def _extract_clip_rms_bins(video_path: str, clip_start: float, clip_dur: float, step: float = 0.25) -> np.ndarray:
+    """Extract normalized [0..1] RMS audio bins per `step` seconds inside clip."""
+    n_bins = max(1, int(np.ceil(clip_dur / step)))
+    try:
+        ffmpeg = find_ffmpeg()
+        proc = subprocess.run(
+            [
+                ffmpeg,
+                "-ss",
+                f"{clip_start:.3f}",
+                "-t",
+                f"{clip_dur:.3f}",
+                "-i",
+                video_path,
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-f",
+                "s16le",
+                "pipe:1",
+            ],
+            capture_output=True,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            return np.zeros(n_bins, dtype=np.float32)
+        samples = np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+    except Exception:
+        return np.zeros(n_bins, dtype=np.float32)
+
+    hop = int(round(16000 * step))
+    rms = np.zeros(n_bins, dtype=np.float32)
+    for i in range(n_bins):
+        seg = samples[i * hop : (i + 1) * hop]
+        if seg.size > 0:
+            rms[i] = float(np.sqrt(np.mean(seg * seg)))
+
+    ref = float(np.percentile(rms, 85)) if rms.size else 0.0
+    if ref > 1e-5:
+        rms = np.clip(rms / ref, 0.0, 1.5)
+    return rms
+
+
+def _rect_to_px(rect: Any, w: int, h: int) -> tuple[int, int, int, int]:
+    rx = float(getattr(rect, "x", 0.0))
+    ry = float(getattr(rect, "y", 0.0))
+    rw = float(getattr(rect, "w", 1.0))
+    rh = float(getattr(rect, "h", 1.0))
+    x0 = max(0, min(w - 2, int(round(rx * w))))
+    y0 = max(0, min(h - 2, int(round(ry * h))))
+    x1 = max(x0 + 2, min(w, int(round((rx + rw) * w))))
+    y1 = max(y0 + 2, min(h, int(round((ry + rh) * h))))
+    return x0, y0, x1, y1
+
+
+def compute_streamer_switch_intervals(
+    video_path: str,
+    clip_start: float,
+    clip_end: float,
+    webcam_rect: Any,
+    content_rect: Any,
+    pause_sensitivity: float = 2.4,
+    kept_segments: Optional[list[tuple[float, float]]] = None,
+) -> list[tuple[float, float]]:
+    """Detect intervals when main video is paused and host speaks on webcam."""
+    clip_dur = max(0.2, float(clip_end) - float(clip_start))
+    step = 0.25
+    rms_bins = _extract_clip_rms_bins(video_path, clip_start, clip_dur, step=step)
+
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return []
+
+    raw_flags: list[tuple[float, bool]] = []
+    try:
+        prev_gray: Optional[np.ndarray] = None
+        t_rel = 0.0
+        bin_idx = 0
+        while t_rel <= clip_dur + 0.01:
+            abs_t = clip_start + min(t_rel, clip_dur)
+            cap.set(cv2.CAP_PROP_POS_MSEC, abs_t * 1000.0)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                t_rel += step
+                bin_idx += 1
+                continue
+
+            fh, fw = frame.shape[:2]
+            proc_w = min(480, fw)
+            proc_h = max(1, int(round(fh * (proc_w / fw))))
+            small = cv2.resize(frame, (proc_w, proc_h))
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+
+            is_cam_active = False
+            if prev_gray is not None:
+                diff = cv2.absdiff(gray, prev_gray)
+                wx0, wy0, wx1, wy1 = _rect_to_px(webcam_rect, proc_w, proc_h)
+                cx0, cy0, cx1, cy1 = _rect_to_px(content_rect, proc_w, proc_h)
+
+                cam_patch = diff[wy0:wy1, wx0:wx1]
+                cam_motion = float(np.mean(cam_patch)) if cam_patch.size else 0.0
+
+                # Mask out webcam region inside content_rect so host movement never mimics video motion
+                content_mask = np.ones((cy1 - cy0, cx1 - cx0), dtype=bool)
+                ix0, iy0 = max(cx0, wx0) - cx0, max(cy0, wy0) - cy0
+                ix1, iy1 = min(cx1, wx1) - cx0, min(cy1, wy1) - cy0
+                if ix1 > ix0 and iy1 > iy0:
+                    content_mask[iy0:iy1, ix0:ix1] = False
+
+                content_patch = diff[cy0:cy1, cx0:cx1]
+                if content_patch.size and np.any(content_mask):
+                    content_motion = float(np.mean(content_patch[content_mask]))
+                else:
+                    content_motion = float(np.mean(content_patch)) if content_patch.size else 0.0
+
+                audio_level = float(rms_bins[min(bin_idx, len(rms_bins) - 1)]) if len(rms_bins) else 0.0
+                video_paused = content_motion < float(pause_sensitivity)
+                host_speaking_or_moving = (audio_level > 0.22) or (cam_motion > 1.5)
+                is_cam_active = bool(video_paused and host_speaking_or_moving)
+
+            prev_gray = gray
+            raw_flags.append((round(t_rel, 2), is_cam_active))
+            t_rel += step
+            bin_idx += 1
+    finally:
+        cap.release()
+
+    # Build contiguous intervals
+    intervals: list[tuple[float, float]] = []
+    cur_start: Optional[float] = None
+    for t_val, active in raw_flags:
+        if active and cur_start is None:
+            cur_start = max(0.0, t_val - step * 0.5)
+        elif not active and cur_start is not None:
+            intervals.append((cur_start, min(clip_dur, t_val)))
+            cur_start = None
+    if cur_start is not None:
+        intervals.append((cur_start, clip_dur))
+
+    if not intervals:
+        return []
+
+    # Merge gaps < 0.75s and filter intervals < 0.85s (rock-solid hysteresis, no flicker)
+    merged: list[tuple[float, float]] = [intervals[0]]
+    for s, e in intervals[1:]:
+        ps, pe = merged[-1]
+        if s - pe < 0.75:
+            merged[-1] = (ps, e)
+        else:
+            merged.append((s, e))
+
+    stable = [(round(s, 2), round(e, 2)) for s, e in merged if (e - s) >= 0.85]
+
+    if kept_segments is not None and stable:
+        remapped: list[tuple[float, float]] = []
+        for s, e in stable:
+            acc = 0.0
+            for ks, ke in kept_segments:
+                os_t = max(s, ks)
+                oe_t = min(e, ke)
+                if oe_t > os_t + 0.25:
+                    remapped.append((round(acc + (os_t - ks), 2), round(acc + (oe_t - ks), 2)))
+                acc += ke - ks
+        stable = remapped
+
+    return stable[:10]
