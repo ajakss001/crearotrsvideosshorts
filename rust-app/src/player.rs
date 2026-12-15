@@ -51,6 +51,28 @@ struct SeekState {
     shutdown: bool,
 }
 
+pub fn compute_pan_bounds(src_w: u32, src_h: u32, crop: &CropSettings) -> (f32, f32, bool, bool) {
+    if !matches!(crop.mode, CropMode::Center | CropMode::ZoomPan | CropMode::SplitTop) {
+        return (1.0, 1.0, false, false);
+    }
+    let src_ar = (src_w.max(1) as f32) / (src_h.max(1) as f32);
+    let dst_ar = match crop.aspect_ratio {
+        AspectRatio::Vertical9x16 => 9.0 / 16.0,
+        AspectRatio::Square1x1 => 1.0,
+        AspectRatio::Horizontal16x9 => 16.0 / 9.0,
+        AspectRatio::Cinema239 => 2.39,
+    };
+    let zoom = crop.zoom.max(1.0);
+    let (vis_w, vis_h) = if src_ar >= dst_ar {
+        (((dst_ar / src_ar) / zoom).clamp(0.05, 1.0), (1.0 / zoom).clamp(0.05, 1.0))
+    } else {
+        ((1.0 / zoom).clamp(0.05, 1.0), ((src_ar / dst_ar) / zoom).clamp(0.05, 1.0))
+    };
+    let can_pan_x = (1.0 - vis_w) > 0.005;
+    let can_pan_y = (1.0 - vis_h) > 0.005;
+    (vis_w, vis_h, can_pan_x, can_pan_y)
+}
+
 pub struct NativePlayer {
     pub is_playing: bool,
     pub current_time: f64,
@@ -58,6 +80,7 @@ pub struct NativePlayer {
     pub frame_h: usize,
     pub texture: Option<TextureHandle>,
     pub peak_db: f32,
+    monitor_phys_w: usize,
     #[cfg_attr(not(test), allow(dead_code))]
     pub seek_spawn_count: Arc<AtomicU64>,
     latest_frame: Arc<Mutex<Option<(Vec<u8>, usize, usize)>>>,
@@ -245,6 +268,7 @@ impl NativePlayer {
             frame_h: 360,
             texture: None,
             peak_db: -60.0,
+            monitor_phys_w: 1280,
             seek_spawn_count,
             latest_frame,
             stop_flag: Arc::new(AtomicBool::new(false)),
@@ -315,7 +339,14 @@ impl NativePlayer {
         }
         self.last_scrub_t = clamped;
 
-        let (w, h) = preview_dims(meta, if fast_scrub { 960 } else { 1920 });
+        let (w, h) = preview_dims(
+            meta,
+            if fast_scrub {
+                960
+            } else {
+                self.monitor_phys_w.clamp(1080, 1920)
+            },
+        );
         let gen = self.seek_generation.fetch_add(1, Ordering::SeqCst) + 1;
 
         let (lock, cvar) = &*self.seek_sync;
@@ -699,7 +730,17 @@ impl NativePlayer {
         }
 
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(frame_w, frame_h), egui::Sense::drag());
+        self.monitor_phys_w = (rect.width() * ui.ctx().pixels_per_point()).round().clamp(640.0, 1920.0) as usize;
         let p = ui.painter_at(rect);
+
+        let (vis_w, vis_h, can_pan_x, can_pan_y) =
+            compute_pan_bounds(self.frame_w as u32, self.frame_h as u32, crop);
+        if !can_pan_x {
+            crop.x_offset = 0.0;
+        }
+        if !can_pan_y {
+            crop.y_offset = 0.0;
+        }
 
         if let Some(ref tex) = self.texture {
             p.rect_filled(rect, Rounding::same(RADIUS_MONITOR), BG_STAGE);
@@ -728,13 +769,15 @@ impl NativePlayer {
                     fit_w = frame_h * src_ar;
                 }
                 draw_rect = Rect::from_center_size(rect.center(), Vec2::new(fit_w, fit_h));
-            } else if src_ar > dst_ar {
-                let vis_w = (dst_ar / src_ar) / crop.zoom.max(1.0);
+            } else if matches!(crop.mode, CropMode::Center | CropMode::ZoomPan | CropMode::SplitTop) {
                 let x_norm = (crop.x_offset + 1.0) * 0.5;
                 let x0 = ((1.0 - vis_w) * x_norm).clamp(0.0, (1.0 - vis_w).max(0.0));
-                let y_vis = 1.0 / crop.zoom.max(1.0);
-                let y0 = ((1.0 - y_vis) * ((crop.y_offset + 1.0) * 0.5)).clamp(0.0, (1.0 - y_vis).max(0.0));
-                uv = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new((x0 + vis_w).min(1.0), (y0 + y_vis).min(1.0)));
+                let y_norm = (crop.y_offset + 1.0) * 0.5;
+                let y0 = ((1.0 - vis_h) * y_norm).clamp(0.0, (1.0 - vis_h).max(0.0));
+                uv = Rect::from_min_max(
+                    Pos2::new(x0, y0),
+                    Pos2::new((x0 + vis_w).min(1.0), (y0 + vis_h).min(1.0)),
+                );
             }
 
             if crop.mirror {
@@ -808,13 +851,21 @@ impl NativePlayer {
             }
         }
 
-        // Drag on video to pan X-offset
-        if self.texture.is_some()
-            && resp.dragged()
-            && matches!(crop.mode, CropMode::Center | CropMode::ZoomPan | CropMode::SplitTop)
-        {
-            let delta = resp.drag_delta();
-            crop.x_offset = (crop.x_offset - delta.x / 140.0).clamp(-1.0, 1.0);
+        // Drag on video to pan X/Y-offset ONLY along axes that actually have pan slack
+        if self.texture.is_some() && (can_pan_x || can_pan_y) {
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            if resp.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                let delta = resp.drag_delta();
+                if can_pan_x {
+                    crop.x_offset = (crop.x_offset - delta.x / 140.0).clamp(-1.0, 1.0);
+                }
+                if can_pan_y {
+                    crop.y_offset = (crop.y_offset - delta.y / 140.0).clamp(-1.0, 1.0);
+                }
+            }
         }
 
         // 2.39:1 Cinema Letterbox Bars

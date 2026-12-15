@@ -2669,8 +2669,38 @@ impl ShortCutApp {
             );
             ui.add_space(4.0);
             pro_slider_f32(ui, "Масштаб (Zoom)", &mut self.crop.zoom, 1.0..=2.5, "×", 2);
-            pro_slider_f32(ui, "Сдвиг по X", &mut self.crop.x_offset, -1.0..=1.0, "", 2);
-            pro_slider_f32(ui, "Сдвиг по Y", &mut self.crop.y_offset, -1.0..=1.0, "", 2);
+            let (sw, sh) = self
+                .project
+                .as_ref()
+                .map(|m| (m.width, m.height))
+                .unwrap_or((1920, 1080));
+            let (_, _, can_pan_x, can_pan_y) =
+                crate::player::compute_pan_bounds(sw, sh, &self.crop);
+            if !can_pan_x {
+                self.crop.x_offset = 0.0;
+            }
+            if !can_pan_y {
+                self.crop.y_offset = 0.0;
+            }
+            ui.add_enabled_ui(can_pan_x, |ui| {
+                pro_slider_f32(ui, "Сдвиг по X", &mut self.crop.x_offset, -1.0..=1.0, "", 2);
+            });
+            ui.add_enabled_ui(can_pan_y, |ui| {
+                pro_slider_f32(ui, "Сдвиг по Y", &mut self.crop.y_offset, -1.0..=1.0, "", 2);
+            });
+            if !can_pan_x
+                && !can_pan_y
+                && matches!(
+                    self.crop.mode,
+                    CropMode::Center | CropMode::ZoomPan | CropMode::SplitTop
+                )
+            {
+                ui.label(
+                    RichText::new("Для сдвига увеличьте Масштаб (Zoom > 1.00×)")
+                        .size(11.0)
+                        .color(TEXT_MUTED),
+                );
+            }
             if self.crop.mode == CropMode::StreamerLayout {
                 ui.add_space(4.0);
                 ui.label(RichText::new("Веб-камера + Авто-Режиссёр 2.0").size(11.5).color(TEXT_SECONDARY));
