@@ -8,6 +8,7 @@ mod player;
 mod renderer;
 mod recovery;
 mod subtitles;
+mod theme;
 mod timeline;
 mod ui;
 

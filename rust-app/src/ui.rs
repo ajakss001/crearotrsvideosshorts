@@ -6,7 +6,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use egui::{Color32, FontData, FontDefinitions, FontFamily, Key, RichText, Rounding, Stroke, Vec2};
+use egui::{Color32, Key, RichText, Rounding, Stroke, Vec2};
 
 use crate::audio_sfx::{play_sfx_preview, SFX_CATALOG};
 use crate::ffmpeg::{
@@ -26,6 +26,13 @@ use crate::recovery::{
     update_panic_mirror, BackupEntry, ProjectSnapshot,
 };
 use crate::renderer::{spawn_render_job, RenderConfig, RenderControl, RenderJobState};
+use crate::theme::{
+    accent_cta_button, apply_pro_theme, collapsible_card, format_timecode, ghost_button,
+    ghost_toggle, grid_selector, install_pro_fonts, pro_slider_f32, pro_slider_i32,
+    pro_slider_u32, section_card, segmented_control, ACCENT, BG_ACTIVE_TILE, BG_CARD, BG_INPUT,
+    BG_PANEL, BG_STAGE, BORDER_DIVIDER, BORDER_SUBTLE, RADIUS_CARD, RADIUS_CTRL, STATUS_AMBER,
+    STATUS_GREEN, STATUS_RED, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+};
 use crate::timeline::TimelineWidget;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,8 +98,8 @@ pub struct ShortCutApp {
 
 impl ShortCutApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        install_cyrillic_fonts(&cc.egui_ctx);
-        apply_apple_dark_theme(&cc.egui_ctx);
+        install_pro_fonts(&cc.egui_ctx);
+        apply_pro_theme(&cc.egui_ctx);
         cleanup_temp_work_dirs();
 
         let rec = recovery::check_crash_recovery();
@@ -587,17 +594,25 @@ impl eframe::App for ShortCutApp {
             }
         }
 
-        // --- TOP BAR (Native Apple Pro Toolbar) ---
+        // --- TOP BAR (Clean Apple/Premiere Pro Toolbar) ---
         egui::TopBottomPanel::top("topbar")
             .exact_height(50.0)
-            .frame(egui::Frame::none().fill(Color32::from_rgb(14, 14, 16)).inner_margin(egui::Margin::symmetric(14.0, 8.0)).stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 20))))
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_PANEL)
+                    .inner_margin(egui::Margin::symmetric(16.0, 9.0))
+                    .stroke(Stroke::new(1.0_f32, BORDER_DIVIDER)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new("ShortCut Studio").strong().size(16.0).color(Color32::from_rgb(245, 245, 247)));
-                    ui.label(RichText::new("Native Rust NLE").size(11.0).color(Color32::from_rgb(142, 142, 147)));
-
-                    ui.separator();
-                    if ui.button("Открыть видео").clicked() {
+                    ui.label(
+                        RichText::new("ShortCut Studio")
+                            .strong()
+                            .size(15.0)
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.add_space(6.0);
+                    if ghost_button(ui, "Открыть видео").clicked() {
                         if let Some(path) = rfd::FileDialog::new()
                             .add_filter("Видео", &["mp4", "mov", "mkv", "webm", "avi"])
                             .pick_file()
@@ -607,83 +622,101 @@ impl eframe::App for ShortCutApp {
                     }
 
                     if let Some(ref meta) = self.project {
-                        ui.label(RichText::new(format!("{} • {}×{} • {:.0}s", meta.filename, meta.width, meta.height, meta.duration)).size(11.5).color(Color32::from_rgb(174, 174, 178)));
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "{}  •  {}×{}  •  {:.0} FPS  •  {}",
+                                meta.filename,
+                                meta.width,
+                                meta.height,
+                                meta.fps,
+                                format_timecode(meta.duration)
+                            ))
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                        );
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let is_rendering = self.render_state.lock().map(|s| s.running).unwrap_or(false);
-                        let exp_lbl = if self.trailer.merge_clips { "Собрать Трейлер" } else { "Экспорт" };
-                        let exp_btn = egui::Button::new(RichText::new(exp_lbl).strong().color(Color32::BLACK))
-                            .fill(Color32::from_rgb(245, 245, 247))
-                            .rounding(Rounding::same(8.0));
-                        if ui.add_enabled(self.project.is_some() && !is_rendering, exp_btn).clicked() {
+                        let is_rendering =
+                            self.render_state.lock().map(|s| s.running).unwrap_or(false);
+                        let exp_lbl = if self.trailer.merge_clips {
+                            "Собрать Трейлер"
+                        } else {
+                            "Экспорт"
+                        };
+                        if accent_cta_button(ui, exp_lbl, self.project.is_some() && !is_rendering)
+                            .clicked()
+                        {
                             self.start_export(ctx);
                         }
 
-                        if ui.button("Папка output").clicked() {
-                            let od = output_dir();
-                            let mut cmd = Command::new("explorer.exe");
-                            no_window(&mut cmd);
-                            let _ = cmd.arg(od).spawn();
+                        ui.add_space(4.0);
+                        if ghost_button(ui, "?").on_hover_text("Горячие клавиши").clicked() {
+                            self.show_hotkeys = !self.show_hotkeys;
                         }
-                        if ui.button("Бэкапы").clicked() {
+                        if ghost_button(ui, "Пресеты").clicked() {
+                            self.show_presets = !self.show_presets;
+                        }
+                        if ghost_button(ui, "Бэкапы").clicked() {
                             self.show_backups = !self.show_backups;
                             if self.show_backups {
                                 self.backup_list = recovery::list_backups();
                             }
                         }
-                        if ui.button("Пресеты").clicked() {
-                            self.show_presets = !self.show_presets;
+                        if ghost_button(ui, "Папка output").clicked() {
+                            let od = output_dir();
+                            let mut cmd = Command::new("explorer.exe");
+                            no_window(&mut cmd);
+                            let _ = cmd.arg(od).spawn();
                         }
-                        if ui.button("?").on_hover_text("Горячие клавиши").clicked() {
-                            self.show_hotkeys = !self.show_hotkeys;
-                        }
-                        let st_col = if self.ffmpeg_ok { Color32::from_rgb(48, 209, 88) } else { Color32::from_rgb(255, 69, 58) };
-                        let st_txt = if self.ffmpeg_ok {
-                            if self.nvenc_ok { "FFmpeg • GPU NVENC" } else { "FFmpeg • CPU" }
-                        } else {
-                            "FFmpeg не найден"
-                        };
-                        ui.label(RichText::new(st_txt).size(11.0).color(st_col));
                     });
                 });
             });
 
-        // --- BOTTOM EXPORT FOOTER ---
+        // --- BOTTOM STATUS & EXPORT FOOTER ---
         egui::TopBottomPanel::bottom("export_bar")
-            .exact_height(46.0)
-            .frame(egui::Frame::none().fill(Color32::from_rgb(12, 12, 14)).inner_margin(egui::Margin::symmetric(14.0, 8.0)).stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18))))
+            .exact_height(38.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_PANEL)
+                    .inner_margin(egui::Margin::symmetric(16.0, 6.0))
+                    .stroke(Stroke::new(1.0_f32, BORDER_DIVIDER)),
+            )
             .show(ctx, |ui| {
                 let st = self.render_state.lock().map(|s| s.clone()).unwrap_or_default();
                 ui.horizontal_centered(|ui| {
                     if st.running || st.progress > 0.0 {
-                        ui.add(egui::ProgressBar::new((st.progress / 100.0).clamp(0.0, 1.0)).desired_width(220.0).show_percentage());
+                        ui.add(
+                            egui::ProgressBar::new((st.progress / 100.0).clamp(0.0, 1.0))
+                                .desired_width(210.0)
+                                .show_percentage(),
+                        );
                         if st.running {
-                            let cancel_btn = egui::Button::new(RichText::new("Отмена").size(11.5).color(Color32::WHITE))
-                                .fill(Color32::from_rgb(200, 48, 42))
-                                .rounding(Rounding::same(6.0));
+                            let cancel_btn = egui::Button::new(
+                                RichText::new("Отмена").size(11.5).color(Color32::WHITE),
+                            )
+                            .fill(STATUS_RED)
+                            .stroke(Stroke::NONE)
+                            .rounding(Rounding::same(RADIUS_CTRL));
                             if ui.add(cancel_btn).clicked() {
                                 if let Some(ref c) = self.render_ctrl {
                                     c.cancel();
                                 }
                             }
                         }
-                        ui.label(RichText::new(&st.message).size(12.0).color(Color32::from_rgb(215, 215, 220)));
+                        ui.label(RichText::new(&st.message).size(11.5).color(TEXT_SECONDARY));
                     } else {
-                        ui.label(RichText::new("100% Офлайн • Файлы открываются с диска без копирования").size(12.0).color(Color32::from_rgb(142, 142, 147)));
-                    }
-                    if let Some(ts) = self.last_saved_unix {
-                        ui.separator();
                         ui.label(
-                            RichText::new(format!("Автосейв: {}", format_relative_age(ts)))
-                                .size(11.0)
-                                .color(Color32::from_rgb(142, 142, 147)),
+                            RichText::new("100% Офлайн  •  Локальная обработка с диска")
+                                .size(11.5)
+                                .color(TEXT_MUTED),
                         );
                     }
                     if !st.outputs.is_empty() {
-                        ui.separator();
+                        ui.add_space(6.0);
                         for fname in st.outputs.iter().take(4) {
-                            if ui.button(format!("Открыть {fname}")).clicked() {
+                            if ghost_button(ui, &format!("Открыть {fname}")).clicked() {
                                 let fp = output_dir().join(fname);
                                 let mut cmd = Command::new("cmd.exe");
                                 no_window(&mut cmd);
@@ -691,29 +724,71 @@ impl eframe::App for ShortCutApp {
                             }
                         }
                     }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (dot_col, engine_lbl) = if self.ffmpeg_ok {
+                            if self.nvenc_ok {
+                                (STATUS_GREEN, "NVENC")
+                            } else {
+                                (STATUS_AMBER, "CPU")
+                            }
+                        } else {
+                            (STATUS_RED, "Нет FFmpeg")
+                        };
+                        ui.label(RichText::new(engine_lbl).size(11.0).color(TEXT_SECONDARY));
+                        let (dot_r, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), egui::Sense::hover());
+                        ui.painter_at(dot_r).circle_filled(dot_r.center(), 3.5, dot_col);
+
+                        if let Some(ts) = self.last_saved_unix {
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(format!("Автосейв: {}", format_relative_age(ts)))
+                                    .size(11.0)
+                                    .color(TEXT_MUTED),
+                            );
+                        }
+                    });
                 });
             });
 
-        // --- LEFT SIDEBAR: SCENES & CLIPS ---
+        // --- LEFT SIDEBAR: ANALYSIS MODE & CLIPS ---
         egui::SidePanel::left("clips_panel")
-            .default_width(250.0)
-            .width_range(210.0..=340.0)
-            .frame(egui::Frame::none().fill(Color32::from_rgb(14, 14, 16)).inner_margin(egui::Margin::same(10.0)).stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18))))
+            .default_width(272.0)
+            .width_range(240.0..=350.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_PANEL)
+                    .inner_margin(egui::Margin::same(12.0))
+                    .stroke(Stroke::new(1.0_f32, BORDER_DIVIDER)),
+            )
             .show(ctx, |ui| {
-                ui.label(RichText::new("Режим авто-анализа").size(11.5).color(Color32::from_rgb(142, 142, 147)));
-                ui.horizontal_wrapped(|ui| {
-                    for p in [AnalyzePreset::Talking, AnalyzePreset::Gameplay, AnalyzePreset::Streamer, AnalyzePreset::Trailer] {
-                        let sel = self.analyze_preset == p;
-                        if ui.selectable_label(sel, p.label()).clicked() {
-                            self.apply_preset_defaults(p, ctx);
-                        }
+                section_card(ui, "РЕЖИМ АНАЛИЗА", |ui| {
+                    let mut chosen = self.analyze_preset.clone();
+                    let changed = grid_selector(
+                        ui,
+                        2,
+                        &mut chosen,
+                        &[
+                            (AnalyzePreset::Talking, "Разговорное"),
+                            (AnalyzePreset::Gameplay, "Геймплей"),
+                            (AnalyzePreset::Streamer, "Вебка + Видео"),
+                            (AnalyzePreset::Trailer, "AAA Трейлер"),
+                        ],
+                    );
+                    if changed {
+                        self.apply_preset_defaults(chosen, ctx);
                     }
                 });
-                ui.add_space(6.0);
+
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Сцены и клипы").strong());
+                    ui.label(
+                        RichText::new("Сцены и клипы")
+                            .strong()
+                            .size(12.5)
+                            .color(TEXT_PRIMARY),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("+ Вручную").clicked() {
+                        if ghost_button(ui, "+ Вручную").clicked() {
                             let dur = self.project.as_ref().map(|m| m.duration).unwrap_or(15.0);
                             let st = self.player.current_time.min((dur - 1.0).max(0.0));
                             let en = (st + 15.0).min(dur);
@@ -729,7 +804,7 @@ impl eframe::App for ShortCutApp {
                             self.select_clip(self.clips.len() - 1, ctx);
                             self.trigger_autosave("autosave", false);
                         }
-                        if ui.small_button("Все").clicked() {
+                        if ghost_button(ui, "Все").clicked() {
                             let all_on = !self.clips.is_empty() && self.clips.iter().all(|c| c.selected);
                             for c in &mut self.clips {
                                 c.selected = !all_on;
@@ -738,12 +813,13 @@ impl eframe::App for ShortCutApp {
                     });
                 });
                 if self.analyzing {
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("Анализ видео...").size(12.0));
+                        ui.label(RichText::new("Потоковый анализ видео...").size(12.0).color(TEXT_SECONDARY));
                     });
                 }
-                ui.separator();
+                ui.add_space(6.0);
 
                 let mut click_idx = None;
                 let mut move_up = None;
@@ -753,17 +829,21 @@ impl eframe::App for ShortCutApp {
                 egui::ScrollArea::vertical().id_salt("clips_scroll").show(ui, |ui| {
                     for (idx, clip) in self.clips.iter_mut().enumerate() {
                         let is_act = self.active_clip_idx == Some(idx);
-                        let bg = if is_act { Color32::from_rgb(36, 36, 40) } else { Color32::from_rgb(22, 22, 24) };
-                        let brd = if is_act { Color32::from_rgb(245, 245, 247) } else { Color32::from_rgba_unmultiplied(255, 255, 255, 18) };
+                        let bg = if is_act { BG_ACTIVE_TILE } else { BG_CARD };
+                        let brd = if is_act { ACCENT } else { BORDER_SUBTLE };
                         egui::Frame::none()
                             .fill(bg)
                             .stroke(Stroke::new(1.0_f32, brd))
-                            .rounding(Rounding::same(8.0))
-                            .inner_margin(egui::Margin::same(8.0))
+                            .rounding(Rounding::same(RADIUS_CARD))
+                            .inner_margin(egui::Margin::symmetric(10.0, 9.0))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.checkbox(&mut clip.selected, "");
-                                    if ui.selectable_label(is_act, RichText::new(&clip.title).strong()).clicked() {
+                                    let ttl_col = if is_act { TEXT_PRIMARY } else { TEXT_SECONDARY };
+                                    if ui
+                                        .add(egui::Label::new(RichText::new(&clip.title).strong().size(12.5).color(ttl_col)).sense(egui::Sense::click()))
+                                        .clicked()
+                                    {
                                         click_idx = Some(idx);
                                     }
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -779,14 +859,28 @@ impl eframe::App for ShortCutApp {
                                     });
                                 });
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new(format!("{:.1}s — {:.1}s ({:.1}с)", clip.start, clip.end, clip.end - clip.start)).size(11.0).color(Color32::from_rgb(174, 174, 178)));
-                                    ui.label(RichText::new(format!("★ {:.0}", clip.score)).size(11.0).color(Color32::from_rgb(255, 214, 10)));
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{:.1}s — {:.1}s  ({:.1}с)",
+                                            clip.start,
+                                            clip.end,
+                                            clip.end - clip.start
+                                        ))
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(TEXT_MUTED),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("★ {:.0}", clip.score))
+                                            .size(11.0)
+                                            .color(STATUS_AMBER),
+                                    );
                                 });
                                 if !clip.reason.is_empty() {
-                                    ui.label(RichText::new(&clip.reason).size(10.5).color(Color32::from_rgb(142, 142, 147)));
+                                    ui.label(RichText::new(&clip.reason).size(11.0).color(TEXT_MUTED));
                                 }
                             });
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                     }
                 });
 
@@ -816,30 +910,29 @@ impl eframe::App for ShortCutApp {
                 }
             });
 
-        // --- RIGHT INSPECTOR: 5 COMPACT TABS ---
+        // --- RIGHT INSPECTOR: SEGMENTED CONTROL + PRO CARDS ---
         egui::SidePanel::right("inspector_panel")
-            .default_width(355.0)
-            .width_range(310.0..=460.0)
-            .frame(egui::Frame::none().fill(Color32::from_rgb(14, 14, 16)).inner_margin(egui::Margin::same(10.0)).stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18))))
+            .default_width(380.0)
+            .width_range(336.0..=480.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_PANEL)
+                    .inner_margin(egui::Margin::same(14.0))
+                    .stroke(Stroke::new(1.0_f32, BORDER_DIVIDER)),
+            )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    for (t, lbl) in [
+                segmented_control(
+                    ui,
+                    &mut self.tab,
+                    &[
                         (InspectorTab::Frame, "Кадр"),
                         (InspectorTab::ColorFx, "Цвет"),
                         (InspectorTab::Text, "Текст"),
                         (InspectorTab::Audio, "Звук"),
                         (InspectorTab::HookAi, "Хук AI"),
-                    ] {
-                        let sel = self.tab == t;
-                        let btn = egui::Button::new(RichText::new(lbl).size(12.0).color(if sel { Color32::BLACK } else { Color32::from_rgb(220, 220, 225) }))
-                            .fill(if sel { Color32::from_rgb(245, 245, 247) } else { Color32::from_rgb(24, 24, 28) })
-                            .rounding(Rounding::same(7.0));
-                        if ui.add(btn).clicked() {
-                            self.tab = t;
-                        }
-                    }
-                });
-                ui.separator();
+                    ],
+                );
+                ui.add_space(8.0);
 
                 egui::ScrollArea::vertical().id_salt("inspector_scroll").show(ui, |ui| match self.tab {
                     InspectorTab::Frame => self.ui_tab_frame(ui),
@@ -850,114 +943,257 @@ impl eframe::App for ShortCutApp {
                 });
             });
 
-        // --- CENTER STAGE: MONITOR + TRANSPORT + NLE TIMELINE ---
+        // --- CENTER STAGE (#0A0A0C): MONITOR + PRO TRANSPORT + NLE TIMELINE ---
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(Color32::BLACK).inner_margin(egui::Margin::same(10.0)))
+            .frame(egui::Frame::none().fill(BG_STAGE).inner_margin(egui::Margin::same(12.0)))
             .show(ctx, |ui| {
                 if let Some(banner_msg) = self.crash_recovered_banner.clone() {
                     let mut dismiss = false;
                     egui::Frame::none()
                         .fill(Color32::from_rgb(38, 30, 16))
-                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(255, 214, 10)))
-                        .rounding(Rounding::same(6.0))
+                        .stroke(Stroke::new(1.0_f32, STATUS_AMBER))
+                        .rounding(Rounding::same(RADIUS_CTRL))
                         .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(banner_msg).size(12.0).color(Color32::from_rgb(255, 230, 128)));
+                                ui.label(RichText::new(banner_msg).size(12.0).color(Color32::from_rgb(255, 224, 150)));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.small_button("✕").clicked() {
+                                    if ghost_button(ui, "✕").clicked() {
                                         dismiss = true;
                                     }
-                                    if ui.small_button("Бэкапы").clicked() {
+                                    if ghost_button(ui, "Бэкапы").clicked() {
                                         self.backup_list = recovery::list_backups();
                                         self.show_backups = true;
                                     }
                                 });
                             });
                         });
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     if dismiss {
                         self.crash_recovered_banner = None;
                     }
                 }
+
+                // Monitor Sub-Header
                 ui.horizontal(|ui| {
                     let title = self
                         .active_clip_idx
                         .and_then(|i| self.clips.get(i))
-                        .map(|c| format!("{} ({:.1}с)", c.title, c.end - c.start))
+                        .map(|c| format!("{}  ({:.1}с)", c.title, c.end - c.start))
                         .unwrap_or_else(|| "Монитор".to_string());
-                    ui.label(RichText::new(title).strong().size(13.5));
+                    ui.label(RichText::new(title).strong().size(13.0).color(TEXT_PRIMARY));
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let by_btn = egui::Button::new(RichText::new("До / После (B)").size(11.5).color(if self.bypass { Color32::BLACK } else { Color32::from_rgb(215, 215, 220) }))
-                            .fill(if self.bypass { Color32::from_rgb(245, 245, 247) } else { Color32::from_rgb(24, 24, 28) });
-                        if ui.add(by_btn).clicked() {
+                        if ghost_toggle(ui, self.bypass, "До / После (B)").clicked() {
                             self.bypass = !self.bypass;
                         }
-                        if ui.selectable_label(self.show_safe_zone, "Сетка 9:16").clicked() {
+                        if ghost_toggle(ui, self.show_safe_zone, "Сетка 9:16").clicked() {
                             self.show_safe_zone = !self.show_safe_zone;
                         }
-                        ui.label(RichText::new(format!("{} • {}", self.crop.aspect_ratio.label(), self.crop.mode.label())).size(11.5).color(Color32::from_rgb(142, 142, 147)));
+                        ui.label(
+                            RichText::new(format!(
+                                "{}  •  {}",
+                                self.crop.aspect_ratio.label(),
+                                self.crop.mode.label()
+                            ))
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                        );
                     });
                 });
-                ui.add_space(4.0);
+                ui.add_space(6.0);
 
-                // Monitor Area
-                let tl_reserve = 200.0_f32;
-                let mon_h = (ui.available_height() - tl_reserve).max(200.0);
+                // Monitor Canvas / Drop-Zone
+                let tl_reserve = if self.active_clip_idx.is_some() { 216.0_f32 } else { 186.0_f32 };
+                let mon_h = (ui.available_height() - tl_reserve).max(220.0);
+                let mut mon_open_clicked = false;
                 ui.allocate_ui_with_layout(
                     Vec2::new(ui.available_width(), mon_h),
                     egui::Layout::centered_and_justified(egui::Direction::TopDown),
                     |ui| {
-                        self.player.draw_monitor(ui, &mut self.crop, &mut self.effects, self.bypass, self.show_safe_zone);
+                        mon_open_clicked = self.player.draw_monitor(
+                            ui,
+                            &mut self.crop,
+                            &mut self.effects,
+                            self.bypass,
+                            self.show_safe_zone,
+                        );
                     },
                 );
-
-                // Transport Controls + Live VU Meter
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if let Some(ref meta) = self.project.clone() {
-                        let play_lbl = if self.player.is_playing { "Пауза" } else { "Пуск" };
-                        if ui.button(play_lbl).clicked() {
-                            let (cs, ce) = self.active_clip_idx.and_then(|ix| self.clips.get(ix)).map(|c| (c.start, c.end)).unwrap_or((0.0, meta.duration));
-                            let st = if self.player.current_time >= ce || self.player.current_time < cs { cs } else { self.player.current_time };
-                            self.player.toggle_play(meta, st, ce, self.loop_clip, cs, self.effects.speed, self.audio.voice_volume, ctx);
-                        }
-                        if ui.small_button("◀").on_hover_text("-1 кадр").clicked() {
-                            self.player.stop();
-                            self.player.seek_single_frame(meta, self.player.current_time - 1.0 / meta.fps.max(24.0), ctx);
-                        }
-                        if ui.small_button("▶").on_hover_text("+1 кадр").clicked() {
-                            self.player.stop();
-                            self.player.seek_single_frame(meta, self.player.current_time + 1.0 / meta.fps.max(24.0), ctx);
-                        }
-                        if ui.small_button("Разрез (C)").clicked() {
-                            self.razor_split(ctx);
-                        }
+                if mon_open_clicked {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Видео", &["mp4", "mov", "mkv", "webm", "avi"])
+                        .pick_file()
+                    {
+                        self.open_video_path(path, ctx);
                     }
-                    ui.checkbox(&mut self.loop_clip, "Цикл");
-                    ui.checkbox(&mut self.timeline.snap_to_beat, "Beat");
-                    ui.label(RichText::new("Зум:").size(11.0).color(Color32::from_rgb(142, 142, 147)));
-                    ui.add(egui::Slider::new(&mut self.timeline.zoom, 1.0..=16.0).show_value(false));
+                }
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let total = self.project.as_ref().map(|m| m.duration).unwrap_or(0.0);
-                        ui.label(RichText::new(format!("{:.1}s / {:.1}s", self.player.current_time, total)).monospace().size(11.5));
+                // Always-Visible Pro Transport Bar
+                ui.add_space(6.0);
+                egui::Frame::none()
+                    .fill(BG_PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .rounding(Rounding::same(RADIUS_CARD))
+                    .inner_margin(egui::Margin::symmetric(12.0, 5.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let has_proj = self.project.is_some();
+                            let meta_opt = self.project.clone();
 
-                        // Live VU Meter Bar
-                        let db = self.player.peak_db;
-                        let frac = ((db + 54.0) / 54.0).clamp(0.0, 1.0);
-                        let lbl = if db <= -58.0 { "-∞".to_string() } else { format!("{db:.0}dB") };
-                        ui.label(RichText::new(lbl).monospace().size(10.5).color(Color32::from_rgb(174, 174, 178)));
-                        let (vr, _) = ui.allocate_exact_size(Vec2::new(60.0, 8.0), egui::Sense::hover());
-                        let vp = ui.painter_at(vr);
-                        vp.rect_filled(vr, 4.0, Color32::from_rgb(36, 36, 40));
-                        let col = if frac > 0.85 { Color32::from_rgb(255, 69, 58) } else if frac > 0.65 { Color32::from_rgb(255, 214, 10) } else { Color32::from_rgb(48, 209, 88) };
-                        vp.rect_filled(egui::Rect::from_min_size(vr.min, Vec2::new(vr.width() * frac, vr.height())), 4.0, col);
+                            // Left: Loop & Beat Snap
+                            if ghost_toggle(ui, self.loop_clip, "Цикл").clicked() {
+                                self.loop_clip = !self.loop_clip;
+                            }
+                            if ghost_toggle(ui, self.timeline.snap_to_beat, "Beat").clicked() {
+                                self.timeline.snap_to_beat = !self.timeline.snap_to_beat;
+                            }
+
+                            ui.separator();
+
+                            // Center: Step Back, Play/Pause, Step Forward, Razor, Large Timecode
+                            if ui
+                                .add_enabled(
+                                    has_proj,
+                                    egui::Button::new(RichText::new("⏮").size(13.0).color(TEXT_SECONDARY))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE)
+                                        .rounding(Rounding::same(RADIUS_CTRL)),
+                                )
+                                .on_hover_text("-1 кадр")
+                                .clicked()
+                            {
+                                if let Some(ref meta) = meta_opt {
+                                    self.player.stop();
+                                    self.player.seek_single_frame(meta, self.player.current_time - 1.0 / meta.fps.max(24.0), ctx);
+                                }
+                            }
+
+                            let play_fill = if self.player.is_playing { ACCENT } else { BG_ACTIVE_TILE };
+                            let play_lbl = if self.player.is_playing { "⏸" } else { "▶" };
+                            let play_btn = egui::Button::new(
+                                RichText::new(play_lbl)
+                                    .size(13.5)
+                                    .color(if has_proj { TEXT_PRIMARY } else { TEXT_MUTED }),
+                            )
+                            .fill(play_fill)
+                            .stroke(Stroke::NONE)
+                            .rounding(Rounding::same(RADIUS_CTRL))
+                            .min_size(Vec2::new(36.0, 26.0));
+                            if ui.add_enabled(has_proj, play_btn).clicked() {
+                                if let Some(ref meta) = meta_opt {
+                                    let (cs, ce) = self
+                                        .active_clip_idx
+                                        .and_then(|ix| self.clips.get(ix))
+                                        .map(|c| (c.start, c.end))
+                                        .unwrap_or((0.0, meta.duration));
+                                    let st = if self.player.current_time >= ce || self.player.current_time < cs {
+                                        cs
+                                    } else {
+                                        self.player.current_time
+                                    };
+                                    self.player.toggle_play(
+                                        meta,
+                                        st,
+                                        ce,
+                                        self.loop_clip,
+                                        cs,
+                                        self.effects.speed,
+                                        self.audio.voice_volume,
+                                        ctx,
+                                    );
+                                }
+                            }
+
+                            if ui
+                                .add_enabled(
+                                    has_proj,
+                                    egui::Button::new(RichText::new("⏭").size(13.0).color(TEXT_SECONDARY))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE)
+                                        .rounding(Rounding::same(RADIUS_CTRL)),
+                                )
+                                .on_hover_text("+1 кадр")
+                                .clicked()
+                            {
+                                if let Some(ref meta) = meta_opt {
+                                    self.player.stop();
+                                    self.player.seek_single_frame(meta, self.player.current_time + 1.0 / meta.fps.max(24.0), ctx);
+                                }
+                            }
+
+                            if ui
+                                .add_enabled(
+                                    has_proj,
+                                    egui::Button::new(RichText::new("✂ Разрез (C)").size(11.5).color(TEXT_SECONDARY))
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE)
+                                        .rounding(Rounding::same(RADIUS_CTRL)),
+                                )
+                                .clicked()
+                            {
+                                self.razor_split(ctx);
+                            }
+
+                            ui.separator();
+                            let total = meta_opt.as_ref().map(|m| m.duration).unwrap_or(0.0);
+                            ui.label(
+                                RichText::new(format_timecode(self.player.current_time))
+                                    .monospace()
+                                    .strong()
+                                    .size(14.5)
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.label(
+                                RichText::new(format!("/ {}", format_timecode(total)))
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(TEXT_MUTED),
+                            );
+
+                            // Right: Zoom Slider & Live VU Meter
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.add(
+                                    egui::Slider::new(&mut self.timeline.zoom, 1.0..=16.0)
+                                        .show_value(false),
+                                );
+                                ui.label(
+                                    RichText::new(format!("{:.1}×", self.timeline.zoom))
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(TEXT_MUTED),
+                                );
+
+                                let db = self.player.peak_db;
+                                let frac = ((db + 54.0) / 54.0).clamp(0.0, 1.0);
+                                let lbl = if db <= -58.0 {
+                                    "-∞ dB".to_string()
+                                } else {
+                                    format!("{db:.0} dB")
+                                };
+                                ui.label(RichText::new(lbl).monospace().size(10.5).color(TEXT_MUTED));
+                                let (vr, _) = ui.allocate_exact_size(Vec2::new(58.0, 6.0), egui::Sense::hover());
+                                let vp = ui.painter_at(vr);
+                                vp.rect_filled(vr, 3.0, BG_INPUT);
+                                let col = if frac > 0.85 {
+                                    STATUS_RED
+                                } else if frac > 0.65 {
+                                    STATUS_AMBER
+                                } else {
+                                    STATUS_GREEN
+                                };
+                                vp.rect_filled(
+                                    egui::Rect::from_min_size(vr.min, Vec2::new(vr.width() * frac, vr.height())),
+                                    3.0,
+                                    col,
+                                );
+                            });
+                        });
                     });
-                });
 
-                // GPU Multi-Track Timeline
+                ui.add_space(6.0);
+
+                // GPU Multi-Track Timeline (Always displays ruler + V1/A1/T1 tracks)
                 let dur = self.project.as_ref().map(|m| m.duration).unwrap_or(0.0);
                 let (seeked, is_fast_scrub, _) = self.timeline.show(
                     ui,
@@ -982,16 +1218,17 @@ impl eframe::App for ShortCutApp {
                 if let Some(aidx) = self.active_clip_idx {
                     if let Some(ac) = self.clips.get_mut(aidx) {
                         let max_d = self.project.as_ref().map(|m| m.duration).unwrap_or(60.0).max(1.0);
+                        ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Начало:").size(11.5));
+                            ui.label(RichText::new("Начало (In):").size(11.5).color(TEXT_MUTED));
                             ui.add(egui::DragValue::new(&mut ac.start).speed(0.1).range(0.0..=(ac.end - 0.5).max(0.0)));
-                            if ui.small_button("Сюда").clicked() {
+                            if ghost_button(ui, "Сюда").clicked() {
                                 ac.start = self.player.current_time.clamp(0.0, (ac.end - 0.5).max(0.0));
                             }
                             ui.add_space(12.0);
-                            ui.label(RichText::new("Конец:").size(11.5));
+                            ui.label(RichText::new("Конец (Out):").size(11.5).color(TEXT_MUTED));
                             ui.add(egui::DragValue::new(&mut ac.end).speed(0.1).range((ac.start + 0.5)..=max_d));
-                            if ui.small_button("Сюда ").clicked() {
+                            if ghost_button(ui, "Сюда ").clicked() {
                                 ac.end = self.player.current_time.clamp(ac.start + 0.5, max_d);
                             }
                         });
@@ -1158,17 +1395,21 @@ impl eframe::App for ShortCutApp {
 
 impl ShortCutApp {
     fn ui_tab_frame(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Формат и сборка трейлера").default_open(true).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for ar in [AspectRatio::Vertical9x16, AspectRatio::Horizontal16x9, AspectRatio::Cinema239] {
-                    if ui.selectable_label(self.crop.aspect_ratio == ar, ar.label()).clicked() {
-                        self.crop.aspect_ratio = ar;
-                    }
-                }
-            });
-            ui.add_space(6.0);
+        section_card(ui, "ФОРМАТ И ТРЕЙЛЕР", |ui| {
+            grid_selector(
+                ui,
+                3,
+                &mut self.crop.aspect_ratio,
+                &[
+                    (AspectRatio::Vertical9x16, "9:16 Shorts"),
+                    (AspectRatio::Horizontal16x9, "16:9 YouTube"),
+                    (AspectRatio::Cinema239, "2.39:1 Кино"),
+                ],
+            );
+            ui.add_space(4.0);
             ui.checkbox(&mut self.trailer.merge_clips, "Склеить отмеченные сцены в 1 трейлер (AAA)");
             if self.trailer.merge_clips {
+                ui.add_space(6.0);
                 egui::ComboBox::from_label("Переход")
                     .selected_text(self.trailer.transition.label())
                     .show_ui(ui, |ui| {
@@ -1183,57 +1424,65 @@ impl ShortCutApp {
                             ui.selectable_value(&mut self.trailer.transition, tr.clone(), tr.label());
                         }
                     });
-                ui.add(egui::Slider::new(&mut self.trailer.transition_duration, 0.1..=1.0).text("Длит. перехода (с)"));
+                ui.add_space(4.0);
+                pro_slider_f32(ui, "Длительность перехода", &mut self.trailer.transition_duration, 0.1..=1.0, " с", 2);
                 ui.checkbox(&mut self.trailer.beat_sync, "Авто-подгонка сцен под биты музыки");
-                ui.checkbox(&mut self.trailer.auto_sfx, "Авто-саунддизайн (Riser, Braaam, Sub-Drop)");
-                ui.checkbox(&mut self.trailer.lowpass_intro, "Low-pass Intro (приглушённый старт → дроп)");
-                ui.label("Intro Title Card:");
+                ui.checkbox(&mut self.trailer.auto_sfx, "Авто-саунддизайн (Riser, Braaam)");
+                ui.checkbox(&mut self.trailer.lowpass_intro, "Low-pass Intro (плавный старт → дроп)");
+                ui.add_space(4.0);
+                ui.label(RichText::new("Intro Title Card").size(11.5).color(TEXT_MUTED));
                 ui.text_edit_singleline(&mut self.trailer.intro_title);
-                ui.label("Outro Title Card:");
+                ui.label(RichText::new("Outro Title Card").size(11.5).color(TEXT_MUTED));
                 ui.text_edit_singleline(&mut self.trailer.outro_title);
             }
         });
 
-        egui::CollapsingHeader::new("Кадрирование, 4K и FPS").default_open(true).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for m in [
-                    CropMode::Center,
-                    CropMode::StreamerLayout,
-                    CropMode::ZoomPan,
-                    CropMode::BlurBg,
-                    CropMode::FitBlack,
-                    CropMode::SplitTop,
-                ] {
-                    if ui.selectable_label(self.crop.mode == m, m.label()).clicked() {
-                        self.crop.mode = m;
-                    }
-                }
-            });
-            ui.add(egui::Slider::new(&mut self.crop.zoom, 1.0..=2.5).text("Масштаб (Zoom)"));
-            ui.add(egui::Slider::new(&mut self.crop.x_offset, -1.0..=1.0).text("Сдвиг X"));
-            ui.add(egui::Slider::new(&mut self.crop.y_offset, -1.0..=1.0).text("Сдвиг Y"));
+        section_card(ui, "КАДРИРОВАНИЕ И МАСШТАБ", |ui| {
+            grid_selector(
+                ui,
+                2,
+                &mut self.crop.mode,
+                &[
+                    (CropMode::Center, "Центр / X"),
+                    (CropMode::StreamerLayout, "Вебка + Видео"),
+                    (CropMode::ZoomPan, "Zoom & Pan"),
+                    (CropMode::BlurBg, "Размытый фон"),
+                    (CropMode::FitBlack, "Вписать (чёрный)"),
+                    (CropMode::SplitTop, "Split (верх/низ)"),
+                ],
+            );
+            ui.add_space(4.0);
+            pro_slider_f32(ui, "Масштаб (Zoom)", &mut self.crop.zoom, 1.0..=2.5, "×", 2);
+            pro_slider_f32(ui, "Сдвиг по X", &mut self.crop.x_offset, -1.0..=1.0, "", 2);
+            pro_slider_f32(ui, "Сдвиг по Y", &mut self.crop.y_offset, -1.0..=1.0, "", 2);
             if self.crop.mode == CropMode::StreamerLayout {
-                ui.label(RichText::new("Twitch Вебка + Видео (верх/низ):").strong());
-                ui.add(egui::Slider::new(&mut self.crop.streamer.split_ratio, 0.2..=0.65).text("Доля вебки"));
-                ui.add(egui::Slider::new(&mut self.crop.streamer.webcam_rect.x, 0.0..=0.7).text("Вебка X"));
-                ui.add(egui::Slider::new(&mut self.crop.streamer.webcam_rect.y, 0.0..=0.7).text("Вебка Y"));
-                ui.add(egui::Slider::new(&mut self.crop.streamer.webcam_rect.w, 0.1..=0.6).text("Вебка Шир."));
+                ui.add_space(4.0);
+                ui.label(RichText::new("Веб-камера Twitch").size(11.5).color(TEXT_SECONDARY));
+                pro_slider_f32(ui, "Доля вебки", &mut self.crop.streamer.split_ratio, 0.2..=0.65, "", 2);
+                pro_slider_f32(ui, "Вебка X", &mut self.crop.streamer.webcam_rect.x, 0.0..=0.7, "", 2);
+                pro_slider_f32(ui, "Вебка Y", &mut self.crop.streamer.webcam_rect.y, 0.0..=0.7, "", 2);
+                pro_slider_f32(ui, "Ширина вебки", &mut self.crop.streamer.webcam_rect.w, 0.1..=0.6, "", 2);
             }
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.crop.mirror, "Отразить");
-                ui.selectable_value(&mut self.crop.fps, 30, "30 FPS");
-                ui.selectable_value(&mut self.crop.fps, 60, "60 FPS");
-            });
+        });
+
+        section_card(ui, "ЭКСПОРТ И ЧАСТОТА КАДРОВ", |ui| {
+            ui.checkbox(&mut self.crop.mirror, "Отразить по горизонтали");
+            ui.add_space(6.0);
+            ui.label(RichText::new("Частота кадров").size(11.5).color(TEXT_MUTED));
+            ui.add_space(2.0);
+            segmented_control(ui, &mut self.crop.fps, &[(30_u32, "30 FPS"), (60_u32, "60 FPS")]);
+            ui.add_space(4.0);
             ui.checkbox(&mut self.crop.upscale_4k, "Апскейл 4K Ultra + строго 60 FPS (Lanczos + CAS)");
             if self.crop.upscale_4k {
                 self.crop.fps = 60;
-                ui.add(egui::Slider::new(&mut self.crop.upscale_sharpness, 0.0..=1.0).text("Детализация 4K"));
+                ui.add_space(4.0);
+                pro_slider_f32(ui, "Детализация 4K", &mut self.crop.upscale_sharpness, 0.0..=1.0, "", 2);
             }
         });
     }
 
     fn ui_tab_color(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Цветокоррекция Lumetri & LUT").default_open(true).show(ui, |ui| {
+        section_card(ui, "ЦВЕТОКОРРЕКЦИЯ LUMETRI & LUT", |ui| {
             egui::ComboBox::from_label("Пресет Lumetri")
                 .selected_text(self.effects.lumetri.preset.label())
                 .show_ui(ui, |ui| {
@@ -1241,12 +1490,14 @@ impl ShortCutApp {
                         ui.selectable_value(&mut self.effects.lumetri.preset, p.clone(), p.label());
                     }
                 });
-            ui.add(egui::Slider::new(&mut self.effects.lumetri.exposure, -0.35..=0.35).text("Экспозиция"));
-            ui.add(egui::Slider::new(&mut self.effects.lumetri.contrast, 0.65..=1.55).text("Контраст"));
-            ui.add(egui::Slider::new(&mut self.effects.lumetri.saturation, 0.0..=2.0).text("Насыщенность"));
-            ui.add(egui::Slider::new(&mut self.effects.lumetri.temperature, -0.25..=0.25).text("Температура"));
-            ui.add(egui::Slider::new(&mut self.effects.lumetri.sharpness, 0.0..=1.0).text("Резкость"));
-            ui.add(egui::Slider::new(&mut self.effects.lumetri.vignette_strength, 0.0..=0.5).text("Виньетка"));
+            ui.add_space(6.0);
+            pro_slider_f32(ui, "Экспозиция", &mut self.effects.lumetri.exposure, -0.35..=0.35, "", 2);
+            pro_slider_f32(ui, "Контраст", &mut self.effects.lumetri.contrast, 0.65..=1.55, "", 2);
+            pro_slider_f32(ui, "Насыщенность", &mut self.effects.lumetri.saturation, 0.0..=2.0, "", 2);
+            pro_slider_f32(ui, "Температура", &mut self.effects.lumetri.temperature, -0.25..=0.25, "", 2);
+            pro_slider_f32(ui, "Резкость", &mut self.effects.lumetri.sharpness, 0.0..=1.0, "", 2);
+            pro_slider_f32(ui, "Виньетка", &mut self.effects.lumetri.vignette_strength, 0.0..=0.5, "", 2);
+            ui.add_space(4.0);
             egui::ComboBox::from_label("Фильтр CapCut")
                 .selected_text(self.effects.capcut_filter.label())
                 .show_ui(ui, |ui| {
@@ -1254,29 +1505,36 @@ impl ShortCutApp {
                         ui.selectable_value(&mut self.effects.capcut_filter, f.clone(), f.label());
                     }
                 });
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui.button("Загрузить 3D LUT (.cube)").clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("3D LUT", &["cube"]).pick_file() {
                         self.effects.lumetri.lut_path = Some(p.to_string_lossy().to_string());
                     }
                 }
-                if self.effects.lumetri.lut_path.is_some() && ui.small_button("↺").clicked() {
+                if self.effects.lumetri.lut_path.is_some() && ghost_button(ui, "Сбросить LUT").clicked() {
                     self.effects.lumetri.lut_path = None;
                 }
             });
         });
 
-        egui::CollapsingHeader::new("Кино-оптика и Motion FX").default_open(true).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
+        section_card(ui, "КИНО-ОПТИКА И MOTION FX", |ui| {
+            egui::Grid::new("fx_checks").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 ui.checkbox(&mut self.effects.color_grade, "Авто-цвет");
                 ui.checkbox(&mut self.effects.motion_zoom, "Плавный зум");
+                ui.end_row();
                 ui.checkbox(&mut self.effects.smart_zoom, "Punch-In зум");
                 ui.checkbox(&mut self.effects.sharpen, "Резкость");
+                ui.end_row();
                 ui.checkbox(&mut self.effects.vignette, "Виньетка");
                 ui.checkbox(&mut self.effects.fade_transitions, "Fade In/Out");
+                ui.end_row();
                 ui.checkbox(&mut self.effects.optical_flow_slowmo, "Optical Flow Slow-Mo");
+                ui.label("");
+                ui.end_row();
             });
-            ui.add(egui::Slider::new(&mut self.effects.speed, 0.5..=2.0).text("Скорость клипа"));
+            ui.add_space(6.0);
+            pro_slider_f32(ui, "Скорость клипа", &mut self.effects.speed, 0.5..=2.0, "×", 2);
             egui::ComboBox::from_label("Speed Ramp")
                 .selected_text(self.effects.speed_ramp.label())
                 .show_ui(ui, |ui| {
@@ -1284,6 +1542,7 @@ impl ShortCutApp {
                         ui.selectable_value(&mut self.effects.speed_ramp, sr.clone(), sr.label());
                     }
                 });
+            ui.add_space(4.0);
             egui::ComboBox::from_label("Хук старта (AE)")
                 .selected_text(self.effects.hook_vfx.label())
                 .show_ui(ui, |ui| {
@@ -1291,16 +1550,18 @@ impl ShortCutApp {
                         ui.selectable_value(&mut self.effects.hook_vfx, hv.clone(), hv.label());
                     }
                 });
-            ui.add(egui::Slider::new(&mut self.effects.bloom_strength, 0.0..=1.0).text("Bloom (свечение)"));
-            ui.add(egui::Slider::new(&mut self.effects.film_grain, 0.0..=1.0).text("35mm Film Grain"));
-            ui.add(egui::Slider::new(&mut self.effects.chromatic_aberration, 0.0..=1.0).text("RGB Аберрация"));
+            ui.add_space(6.0);
+            pro_slider_f32(ui, "Bloom (свечение)", &mut self.effects.bloom_strength, 0.0..=1.0, "", 2);
+            pro_slider_f32(ui, "35mm Film Grain", &mut self.effects.film_grain, 0.0..=1.0, "", 2);
+            pro_slider_f32(ui, "RGB Аберрация", &mut self.effects.chromatic_aberration, 0.0..=1.0, "", 2);
         });
     }
 
     fn ui_tab_text(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Текст, шрифты и анимации (CapCut)").default_open(true).show(ui, |ui| {
-            ui.label("Текст / титр поверх видео (перетаскивается на мониторе):");
+        section_card(ui, "ТЕКСТ И СТИЛЬ ПЛАШКИ", |ui| {
+            ui.label(RichText::new("Заголовок поверх видео (перетаскивается на мониторе)").size(11.5).color(TEXT_MUTED));
             ui.text_edit_multiline(&mut self.effects.banner_text);
+            ui.add_space(6.0);
 
             egui::ComboBox::from_label("Шрифт")
                 .selected_text(&self.effects.banner_font)
@@ -1351,28 +1612,34 @@ impl ShortCutApp {
                     }
                 });
 
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label("Цвет текста:");
+                ui.label(RichText::new("Текст:").size(12.0).color(TEXT_SECONDARY));
                 ui.color_edit_button_srgb(&mut self.effects.banner_color);
-                ui.label("Обводка:");
+                ui.add_space(10.0);
+                ui.label(RichText::new("Обводка:").size(12.0).color(TEXT_SECONDARY));
                 ui.color_edit_button_srgb(&mut self.effects.banner_stroke_color);
             });
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.effects.banner_auto_fit, "Авто-размер");
                 ui.checkbox(&mut self.effects.banner_uppercase, "CAPS");
                 ui.checkbox(&mut self.effects.banner_shadow, "Тень");
             });
-            ui.add(egui::Slider::new(&mut self.effects.banner_font_size, 20..=120).text("Размер (px)"));
-            ui.add(egui::Slider::new(&mut self.effects.banner_scale_pct, 50..=200).text("Масштаб (%)"));
-            ui.add(egui::Slider::new(&mut self.effects.banner_letter_spacing, -2..=24).text("Интервал букв"));
-            ui.add(egui::Slider::new(&mut self.effects.banner_stroke_width, 0..=14).text("Обводка (px)"));
-            ui.add(egui::Slider::new(&mut self.effects.banner_width_pct, 0.35..=0.98).text("Ширина блока"));
-            ui.add(egui::Slider::new(&mut self.effects.banner_rotation, -45.0..=45.0).text("Поворот (°)"));
+        });
+
+        section_card(ui, "ТИПОГРАФИКА И БЛОК", |ui| {
+            pro_slider_i32(ui, "Размер шрифта", &mut self.effects.banner_font_size, 20..=120, " px");
+            pro_slider_i32(ui, "Масштаб", &mut self.effects.banner_scale_pct, 50..=200, "%");
+            pro_slider_i32(ui, "Интервал букв", &mut self.effects.banner_letter_spacing, -2..=24, " px");
+            pro_slider_i32(ui, "Обводка", &mut self.effects.banner_stroke_width, 0..=14, " px");
+            pro_slider_f32(ui, "Ширина блока", &mut self.effects.banner_width_pct, 0.35..=0.98, "", 2);
+            pro_slider_f32(ui, "Поворот", &mut self.effects.banner_rotation, -45.0..=45.0, "°", 1);
         });
     }
 
     fn ui_tab_audio(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        egui::CollapsingHeader::new("Мастеринг голоса и Лимитер").default_open(true).show(ui, |ui| {
+        section_card(ui, "МАСТЕРИНГ ГОЛОСА И ЛИМИТЕР", |ui| {
             let prev = self.audio.audio_preset.clone();
             egui::ComboBox::from_label("Пресет звука")
                 .selected_text(self.audio.audio_preset.label())
@@ -1421,38 +1688,55 @@ impl ShortCutApp {
                 }
             }
 
-            ui.add(egui::Slider::new(&mut self.audio.voice_volume, 0.0..=2.0).text("Громкость оригинала"));
+            ui.add_space(6.0);
+            pro_slider_f32(ui, "Громкость оригинала", &mut self.audio.voice_volume, 0.0..=2.0, "×", 2);
             ui.checkbox(&mut self.audio.limiter_enabled, "Brickwall True-Peak Лимитер");
             if self.audio.limiter_enabled {
-                ui.add(egui::Slider::new(&mut self.audio.limiter_ceiling_db, -6.0..=-0.1).text("Потолок (dB)"));
-                ui.add(egui::Slider::new(&mut self.audio.limiter_release_ms, 10..=300).text("Release (ms)"));
+                ui.add_space(4.0);
+                pro_slider_f32(ui, "Потолок (Ceiling)", &mut self.audio.limiter_ceiling_db, -6.0..=-0.1, " dB", 1);
+                pro_slider_u32(ui, "Release", &mut self.audio.limiter_release_ms, 10..=300, " ms");
             }
 
-            ui.horizontal(|ui| {
-                ui.label("Компрессор:");
-                for cm in [CompressorMode::Off, CompressorMode::Soft, CompressorMode::Punchy, CompressorMode::Broadcast] {
-                    ui.selectable_value(&mut self.audio.compressor_mode, cm.clone(), cm.label());
-                }
-            });
-            ui.add(egui::Slider::new(&mut self.audio.eq_bass_db, -8.0..=8.0).text("Низ 110Hz (dB)"));
-            ui.add(egui::Slider::new(&mut self.audio.eq_mid_db, -8.0..=8.0).text("Бубнёж 350Hz (dB)"));
-            ui.add(egui::Slider::new(&mut self.audio.eq_presence_db, -8.0..=8.0).text("Ясность 3.5kHz (dB)"));
-            ui.add(egui::Slider::new(&mut self.audio.deesser_amount, 0.0..=1.0).text("De-Esser (С/Ш)"));
-            ui.add(egui::Slider::new(&mut self.audio.warmth, 0.0..=1.0).text("Тёплая сатурация"));
+            ui.add_space(4.0);
+            ui.label(RichText::new("Компрессор").size(11.5).color(TEXT_MUTED));
+            grid_selector(
+                ui,
+                4,
+                &mut self.audio.compressor_mode,
+                &[
+                    (CompressorMode::Off, "Выкл"),
+                    (CompressorMode::Soft, "Soft"),
+                    (CompressorMode::Punchy, "Punch"),
+                    (CompressorMode::Broadcast, "Radio"),
+                ],
+            );
+
+            ui.add_space(4.0);
+            pro_slider_f32(ui, "Низ 110Hz", &mut self.audio.eq_bass_db, -8.0..=8.0, " dB", 1);
+            pro_slider_f32(ui, "Бубнёж 350Hz", &mut self.audio.eq_mid_db, -8.0..=8.0, " dB", 1);
+            pro_slider_f32(ui, "Ясность 3.5kHz", &mut self.audio.eq_presence_db, -8.0..=8.0, " dB", 1);
+            pro_slider_f32(ui, "De-Esser (С/Ш)", &mut self.audio.deesser_amount, 0.0..=1.0, "", 2);
+            pro_slider_f32(ui, "Тёплая сатурация", &mut self.audio.warmth, 0.0..=1.0, "", 2);
+
             ui.checkbox(&mut self.audio.noise_gate_enabled, "Noise Gate (тишина в паузах)");
             if self.audio.noise_gate_enabled {
-                ui.add(egui::Slider::new(&mut self.audio.noise_gate_db, -65.0..=-20.0).text("Порог Gate (dB)"));
+                pro_slider_f32(ui, "Порог Gate", &mut self.audio.noise_gate_db, -65.0..=-20.0, " dB", 0);
             }
-            ui.horizontal_wrapped(|ui| {
+            ui.add_space(4.0);
+            egui::Grid::new("audio_opts").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 ui.checkbox(&mut self.audio.highpass_80, "High-Pass 80Hz");
                 ui.checkbox(&mut self.audio.loudnorm, "Loudnorm -14 LUFS");
+                ui.end_row();
                 ui.checkbox(&mut self.audio.denoise, "Шумодав ПК");
                 ui.checkbox(&mut self.audio.ducking, "Ducking музыки");
+                ui.end_row();
                 ui.checkbox(&mut self.audio.music_fade, "Fade музыки");
+                ui.label("");
+                ui.end_row();
             });
         });
 
-        egui::CollapsingHeader::new("Фоновая музыка и Стерео").default_open(true).show(ui, |ui| {
+        section_card(ui, "ФОНОВАЯ МУЗЫКА И СТЕРЕО", |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Выбрать музыку (MP3/WAV)").clicked() {
                     if let Some(p) = rfd::FileDialog::new()
@@ -1473,23 +1757,26 @@ impl ShortCutApp {
                         self.show_toast("Музыка загружена, анализ битов...", false);
                     }
                 }
-                if self.audio.music_path.is_some() && ui.small_button("Убрать").clicked() {
+                if self.audio.music_path.is_some() && ghost_button(ui, "Убрать").clicked() {
                     self.audio.music_path = None;
                     self.music_beats.clear();
                 }
             });
-            ui.add(egui::Slider::new(&mut self.audio.music_volume, 0.0..=1.0).text("Громкость музыки"));
-            ui.add(egui::Slider::new(&mut self.audio.music_stereo_width, 0.5..=2.0).text("Стерео-ширина"));
+            ui.add_space(6.0);
+            pro_slider_f32(ui, "Громкость музыки", &mut self.audio.music_volume, 0.0..=1.0, "", 2);
+            pro_slider_f32(ui, "Стерео-ширина", &mut self.audio.music_stereo_width, 0.5..=2.0, "×", 2);
         });
 
-        egui::CollapsingHeader::new("Jump-cut (Вырезка тишины)").default_open(false).show(ui, |ui| {
+        collapsible_card(ui, "jumpcut", "JUMP-CUT (ВЫРЕЗКА ТИШИНЫ)", false, |ui| {
             ui.checkbox(&mut self.silence.enabled, "Вырезать паузы автоматически");
-            ui.add(egui::Slider::new(&mut self.silence.threshold_db, -55.0..=-18.0).text("Порог (dB)"));
-            ui.add(egui::Slider::new(&mut self.silence.min_duration, 0.2..=1.5).text("Мин. пауза (с)"));
+            ui.add_space(4.0);
+            pro_slider_f32(ui, "Порог тишины", &mut self.silence.threshold_db, -55.0..=-18.0, " dB", 0);
+            pro_slider_f32(ui, "Мин. длина паузы", &mut self.silence.min_duration, 0.2..=1.5, " с", 2);
         });
 
-        egui::CollapsingHeader::new("Офлайн SFX библиотека").default_open(false).show(ui, |ui| {
-            ui.label(RichText::new("Клик — прослушать и поставить на текущую секунду:").size(11.0).color(Color32::from_rgb(142, 142, 147)));
+        collapsible_card(ui, "sfx_lib", "ОФЛАЙН SFX БИБЛИОТЕКА", false, |ui| {
+            ui.label(RichText::new("Клик — прослушать и поставить на текущую секунду").size(11.0).color(TEXT_MUTED));
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 for &(id, label) in SFX_CATALOG {
                     if ui.small_button(label).clicked() {
@@ -1506,8 +1793,8 @@ impl ShortCutApp {
             let mut rem = None;
             for (i, m) in self.audio.sfx_markers.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.label(format!("{} @ {:.1}s", m.name.to_uppercase(), m.time));
-                    if ui.small_button("✕").clicked() {
+                    ui.label(RichText::new(format!("{} @ {:.1}s", m.name.to_uppercase(), m.time)).monospace().size(11.0));
+                    if ghost_button(ui, "✕").clicked() {
                         rem = Some(i);
                     }
                 });
@@ -1519,105 +1806,102 @@ impl ShortCutApp {
     }
 
     fn ui_tab_hook(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Офлайн аудит первых 5 сек").strong());
-            if ui.add_enabled(!self.hook_analyzing, egui::Button::new(if self.hook_analyzing { "Анализ..." } else { "Анализировать" })).clicked() {
-                if let (Some(ref meta), Some(aidx)) = (&self.project, self.active_clip_idx) {
-                    if let Some(c) = self.clips.get(aidx) {
-                        self.hook_analyzing = true;
-                        let p = meta.path.clone();
-                        let cs = c.start;
-                        let ce = c.end;
-                        let btxt = self.effects.banner_text.clone();
-                        let pending = Arc::clone(&self.hook_pending);
-                        let ctx_c = ctx.clone();
-                        std::thread::spawn(move || {
-                            let rep = analyze_hook_native(&p, cs, ce, &btxt);
-                            if let Ok(mut g) = pending.lock() {
-                                *g = Some(rep);
-                            }
-                            ctx_c.request_repaint();
-                        });
-                    }
-                }
-            }
-        });
-        ui.add_space(6.0);
-        if let Some(rep) = self.hook_report.clone() {
-            ui.label(RichText::new(format!("Hook Score: {} / 100", rep.total_score)).size(22.0).strong());
-            ui.label(format!(
-                "Аудио: {}  •  Визуал: {}  •  Текст: {}  •  Пауза: {:.1}с",
-                rep.audio_score, rep.visual_score, rep.speech_score, rep.leading_silence_sec
-            ));
-            ui.separator();
-            for s in rep.suggestions {
-                ui.horizontal(|ui| {
-                    ui.label(&s.title);
-                    if ui.small_button("Применить").clicked() {
-                        match s.action_kind {
-                            "trim_start" => {
-                                if let Some(aidx) = self.active_clip_idx {
-                                    if let Some(c) = self.clips.get_mut(aidx) {
-                                        c.start = s.value.clamp(0.0, c.end - 0.5);
-                                        if let Some(ref meta) = self.project {
-                                            self.player.seek_single_frame(meta, c.start, ctx);
-                                        }
+        section_card(ui, "ОФЛАЙН АУДИТ ПЕРВЫХ 5 СЕК", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Оценка удержания (0–100)").size(12.5).color(TEXT_PRIMARY));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_enabled(!self.hook_analyzing, egui::Button::new(if self.hook_analyzing { "Анализ..." } else { "Анализировать" })).clicked() {
+                        if let (Some(ref meta), Some(aidx)) = (&self.project, self.active_clip_idx) {
+                            if let Some(c) = self.clips.get(aidx) {
+                                self.hook_analyzing = true;
+                                let p = meta.path.clone();
+                                let cs = c.start;
+                                let ce = c.end;
+                                let btxt = self.effects.banner_text.clone();
+                                let pending = Arc::clone(&self.hook_pending);
+                                let ctx_c = ctx.clone();
+                                std::thread::spawn(move || {
+                                    let rep = analyze_hook_native(&p, cs, ce, &btxt);
+                                    if let Ok(mut g) = pending.lock() {
+                                        *g = Some(rep);
                                     }
-                                }
+                                    ctx_c.request_repaint();
+                                });
                             }
-                            "add_banner" => {
-                                self.effects.banner_text = "ЭТО МЕНЯЕТ ВСЁ".to_string();
-                            }
-                            "smart_zoom" => {
-                                self.effects.smart_zoom = true;
-                            }
-                            _ => {}
                         }
-                        self.show_toast("Рекомендация применена", false);
                     }
                 });
+            });
+            ui.add_space(8.0);
+            if let Some(rep) = self.hook_report.clone() {
+                let score_col = if rep.total_score >= 80 {
+                    STATUS_GREEN
+                } else if rep.total_score >= 60 {
+                    STATUS_AMBER
+                } else {
+                    STATUS_RED
+                };
+                ui.label(
+                    RichText::new(format!("Hook Score: {} / 100", rep.total_score))
+                        .size(20.0)
+                        .strong()
+                        .color(score_col),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "Аудио: {}  •  Визуал: {}  •  Текст: {}  •  Пауза: {:.1}с",
+                        rep.audio_score, rep.visual_score, rep.speech_score, rep.leading_silence_sec
+                    ))
+                    .size(11.5)
+                    .color(TEXT_SECONDARY),
+                );
+                ui.add_space(8.0);
+                for s in rep.suggestions {
+                    egui::Frame::none()
+                        .fill(BG_INPUT)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .rounding(Rounding::same(RADIUS_CTRL))
+                        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&s.title).size(12.0));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("Применить").clicked() {
+                                        match s.action_kind {
+                                            "trim_start" => {
+                                                if let Some(aidx) = self.active_clip_idx {
+                                                    if let Some(c) = self.clips.get_mut(aidx) {
+                                                        c.start = s.value.clamp(0.0, c.end - 0.5);
+                                                        if let Some(ref meta) = self.project {
+                                                            self.player.seek_single_frame(meta, c.start, ctx);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            "add_banner" => {
+                                                self.effects.banner_text = "ЭТО МЕНЯЕТ ВСЁ".to_string();
+                                            }
+                                            "smart_zoom" => {
+                                                self.effects.smart_zoom = true;
+                                            }
+                                            _ => {}
+                                        }
+                                        self.show_toast("Рекомендация применена", false);
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+            } else {
+                ui.label(
+                    RichText::new("Выберите клип и нажмите «Анализировать».")
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                );
             }
-        } else {
-            ui.label(RichText::new("Выберите клип и нажмите «Анализировать».").color(Color32::from_rgb(142, 142, 147)));
-        }
+        });
     }
-}
-
-fn install_cyrillic_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-    let candidates = [
-        r"C:\Windows\Fonts\segoeui.ttf",
-        r"C:\Windows\Fonts\arial.ttf",
-        r"C:\Windows\Fonts\tahoma.ttf",
-    ];
-    for p in candidates {
-        if let Ok(bytes) = std::fs::read(p) {
-            fonts.font_data.insert("win_ui".to_owned(), FontData::from_owned(bytes));
-            fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "win_ui".to_owned());
-            break;
-        }
-    }
-    ctx.set_fonts(fonts);
-}
-
-fn apply_apple_dark_theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = Color32::from_rgb(14, 14, 16);
-    visuals.window_fill = Color32::from_rgb(20, 20, 24);
-    visuals.faint_bg_color = Color32::from_rgb(22, 22, 26);
-    visuals.extreme_bg_color = Color32::from_rgb(8, 8, 10);
-    visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(22, 22, 25);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(220, 220, 225));
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(28, 28, 32);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22));
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(44, 44, 48);
-    visuals.widgets.active.bg_fill = Color32::from_rgb(64, 64, 70);
-    visuals.selection.bg_fill = Color32::from_rgb(245, 245, 247);
-    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::BLACK);
-    visuals.widgets.inactive.rounding = Rounding::same(7.0);
-    visuals.widgets.hovered.rounding = Rounding::same(7.0);
-    visuals.widgets.active.rounding = Rounding::same(7.0);
-    ctx.set_visuals(visuals);
 }
 
 fn presets_file_path() -> PathBuf {

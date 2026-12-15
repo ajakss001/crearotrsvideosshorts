@@ -8,11 +8,16 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use egui::{Color32, ColorImage, Context, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Vec2};
+use egui::{Color32, ColorImage, Context, Pos2, Rect, Rounding, Stroke, TextureHandle, TextureOptions, Vec2};
 use rodio::{OutputStream, Sink};
 
 use crate::ffmpeg::{background_cmd, find_ffmpeg, work_dir};
 use crate::models::{AspectRatio, BannerStyle, CropMode, CropSettings, EffectsSettings, ProjectMeta};
+use crate::theme::{
+    draw_dashed_rect, ACCENT, BG_GHOST_HOVER, BG_INPUT, BG_MONITOR_EMPTY, BG_STAGE, BORDER_DASH,
+    BORDER_DIVIDER, BORDER_SUBTLE, RADIUS_CTRL, RADIUS_MONITOR, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY,
+};
 
 struct SeekRequest {
     path: String,
@@ -656,7 +661,8 @@ impl NativePlayer {
         fx: &mut EffectsSettings,
         bypass: bool,
         show_safe_zone: bool,
-    ) {
+    ) -> bool {
+        let mut open_clicked = false;
         let avail = ui.available_size();
         let target_ar = match crop.aspect_ratio {
             AspectRatio::Vertical9x16 => 9.0 / 16.0,
@@ -673,9 +679,8 @@ impl NativePlayer {
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(frame_w, frame_h), egui::Sense::drag());
         let p = ui.painter_at(rect);
 
-        p.rect_filled(rect, 10.0, Color32::BLACK);
-
         if let Some(ref tex) = self.texture {
+            p.rect_filled(rect, Rounding::same(RADIUS_MONITOR), BG_STAGE);
             let src_ar = self.frame_w as f32 / self.frame_h.max(1) as f32;
             let dst_ar = frame_w / frame_h.max(1.0);
 
@@ -718,23 +723,80 @@ impl NativePlayer {
 
             p.image(tex.id(), draw_rect, uv, tint);
         } else {
-            p.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Перетащите видео сюда\nили нажмите «Открыть видео»",
-                egui::FontId::proportional(14.0),
-                Color32::from_rgb(142, 142, 147),
+            // Pro Empty Drop-Zone Card (#111115 + dashed perimeter + icon + CTA button)
+            p.rect_filled(rect, Rounding::same(RADIUS_MONITOR), BG_MONITOR_EMPTY);
+            draw_dashed_rect(
+                &p,
+                rect.shrink(6.0),
+                7.0,
+                5.0,
+                Stroke::new(1.2_f32, BORDER_DASH),
             );
+
+            let c = rect.center();
+            let icon_center = Pos2::new(c.x, c.y - 48.0);
+            p.circle_filled(icon_center, 24.0, BG_INPUT);
+            p.circle_stroke(icon_center, 24.0, Stroke::new(1.0_f32, BORDER_DIVIDER));
+            // Clean vector play triangle inside circle
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(icon_center.x - 5.0, icon_center.y - 8.0),
+                    Pos2::new(icon_center.x - 5.0, icon_center.y + 8.0),
+                    Pos2::new(icon_center.x + 9.0, icon_center.y),
+                ],
+                TEXT_SECONDARY,
+                Stroke::NONE,
+            ));
+
+            p.text(
+                Pos2::new(c.x, c.y - 6.0),
+                egui::Align2::CENTER_CENTER,
+                "Перетащите видео сюда",
+                egui::FontId::proportional(14.0),
+                TEXT_PRIMARY,
+            );
+            p.text(
+                Pos2::new(c.x, c.y + 16.0),
+                egui::Align2::CENTER_CENTER,
+                "MP4, MOV, MKV, WEBM • с диска",
+                egui::FontId::proportional(11.5),
+                TEXT_MUTED,
+            );
+
+            let btn_rect = Rect::from_center_size(Pos2::new(c.x, c.y + 52.0), Vec2::new(146.0, 32.0));
+            let btn_id = ui.make_persistent_id("empty_monitor_open_btn");
+            let b_resp = ui.interact(btn_rect, btn_id, egui::Sense::click());
+            let b_fill = if b_resp.hovered() { BG_GHOST_HOVER } else { BG_INPUT };
+            let b_stroke = if b_resp.hovered() {
+                Stroke::new(1.0_f32, ACCENT)
+            } else {
+                Stroke::new(1.0_f32, BORDER_DIVIDER)
+            };
+            p.rect_filled(btn_rect, Rounding::same(RADIUS_CTRL), b_fill);
+            p.rect_stroke(btn_rect, Rounding::same(RADIUS_CTRL), b_stroke);
+            p.text(
+                btn_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Открыть видео",
+                egui::FontId::proportional(12.5),
+                TEXT_PRIMARY,
+            );
+            if b_resp.clicked() {
+                open_clicked = true;
+            }
         }
 
         // Drag on video to pan X-offset
-        if resp.dragged() && matches!(crop.mode, CropMode::Center | CropMode::ZoomPan | CropMode::SplitTop) {
+        if self.texture.is_some()
+            && resp.dragged()
+            && matches!(crop.mode, CropMode::Center | CropMode::ZoomPan | CropMode::SplitTop)
+        {
             let delta = resp.drag_delta();
             crop.x_offset = (crop.x_offset - delta.x / 140.0).clamp(-1.0, 1.0);
         }
 
         // 2.39:1 Cinema Letterbox Bars
-        if crop.aspect_ratio == AspectRatio::Cinema239 {
+        if self.texture.is_some() && crop.aspect_ratio == AspectRatio::Cinema239 {
             let bar_h = rect.height() * 0.128;
             p.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + bar_h)), 0.0, Color32::BLACK);
             p.rect_filled(Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - bar_h), rect.max), 0.0, Color32::BLACK);
@@ -744,10 +806,10 @@ impl NativePlayer {
         if show_safe_zone && crop.aspect_ratio == AspectRatio::Vertical9x16 {
             let top_h = rect.height() * 0.12;
             let bot_h = rect.height() * 0.22;
-            let fill = Color32::from_rgba_unmultiplied(255, 69, 58, 36);
+            let fill = Color32::from_rgba_unmultiplied(255, 69, 58, 32);
             p.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + top_h)), 0.0, fill);
             p.rect_filled(Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - bot_h), rect.max), 0.0, fill);
-            p.rect_stroke(rect.shrink(6.0), 4.0, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 70)));
+            p.rect_stroke(rect.shrink(6.0), 4.0, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 55)));
         }
 
         // Draggable CapCut Banner Overlay
@@ -774,7 +836,7 @@ impl NativePlayer {
                 _ => None,
             };
             if let Some(bg) = bg_col {
-                p.rect_filled(box_rect, 6.0, bg);
+                p.rect_filled(box_rect, RADIUS_CTRL, bg);
             }
             p.galley(box_rect.min + Vec2::new(8.0, 5.0), galley, Color32::WHITE);
 
@@ -788,14 +850,18 @@ impl NativePlayer {
         }
 
         // Frame border
-        p.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 26)));
+        if self.texture.is_some() {
+            p.rect_stroke(rect, Rounding::same(RADIUS_MONITOR), Stroke::new(1.0_f32, BORDER_SUBTLE));
+        }
 
         // Bypass pill indicator
         if bypass {
-            let pill = Rect::from_min_size(rect.min + Vec2::new(10.0, 10.0), Vec2::new(100.0, 22.0));
-            p.rect_filled(pill, 6.0, Color32::from_rgba_unmultiplied(245, 245, 247, 230));
-            p.text(pill.center(), egui::Align2::CENTER_CENTER, "ОРИГИНАЛ", egui::FontId::proportional(11.0), Color32::BLACK);
+            let pill = Rect::from_min_size(rect.min + Vec2::new(10.0, 10.0), Vec2::new(92.0, 22.0));
+            p.rect_filled(pill, Rounding::same(RADIUS_CTRL), ACCENT);
+            p.text(pill.center(), egui::Align2::CENTER_CENTER, "ОРИГИНАЛ", egui::FontId::proportional(11.0), Color32::WHITE);
         }
+
+        open_clicked
     }
 }
 

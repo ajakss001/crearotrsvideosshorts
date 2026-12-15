@@ -153,6 +153,7 @@ pub enum AnalyzePreset {
 }
 
 impl AnalyzePreset {
+    #[allow(dead_code)]
     pub fn label(&self) -> &'static str {
         match self {
             AnalyzePreset::Talking => "Разговорное",
@@ -429,6 +430,7 @@ pub enum CompressorMode {
 }
 
 impl CompressorMode {
+    #[allow(dead_code)]
     pub fn label(&self) -> &'static str {
         match self {
             CompressorMode::Off => "Выкл",
