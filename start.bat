@@ -7,7 +7,7 @@ if not exist "bin\ffmpeg\ffmpeg.exe" (
     if exist "vendor\ffmpeg\ffmpeg-win64.zip.part001" (
         echo [INFO] Extracting bundled FFmpeg...
         if not exist "bin\ffmpeg" mkdir "bin\ffmpeg"
-        set "TMP_FFZIP=%TEMP%\sc_ffmpeg_%RANDOM%.zip"
+        set "TMP_FFZIP=%TEMP%\mrz_ffmpeg_%RANDOM%.zip"
         copy /b "vendor\ffmpeg\ffmpeg-win64.zip.part*" "!TMP_FFZIP!" >nul
         tar -xf "!TMP_FFZIP!" -C "%~dp0bin\ffmpeg" >nul 2>&1
         if errorlevel 1 (
@@ -17,11 +17,11 @@ if not exist "bin\ffmpeg\ffmpeg.exe" (
     )
 )
 
-if exist "%~dp0ShortCut Studio.exe" (
-    start "" "%~dp0ShortCut Studio.exe"
+if exist "%~dp0Morozov Studio.exe" (
+    start "" "%~dp0Morozov Studio.exe"
     exit /b 0
 )
 
-echo [ERROR] ShortCut Studio.exe not found!
+echo [ERROR] Morozov Studio.exe not found!
 pause
 exit /b 1

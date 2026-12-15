@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{
@@ -14,6 +15,7 @@ use crate::ffmpeg::{
     output_dir, probe_video,
 };
 use crate::highlights::{analyze_hook_native, analyze_video_streaming};
+use crate::license::{self, LicenseState};
 use crate::models::{
     AnalyzePreset, AspectRatio, AudioPreset, AudioSettings, BannerStyle, CapcutFilter, ClipItem, CompressorMode,
     CropMode, CropSettings, EffectsSettings, HookReport, HookVfx, LumetriPreset, ProjectMeta,
@@ -21,19 +23,36 @@ use crate::models::{
     TrailerSettings, TrailerTransition, UserPreset,
 };
 use crate::player::NativePlayer;
+use crate::projects::{
+    self, generate_thumbnail_async, load_project, new_project_id, projects_dir,
+    relink_project_video, save_project, thumb_path_in, ProjectRecord, ProjectSummary,
+};
 use crate::recovery::{
     self, format_relative_age, load_snapshot, reason_badge, recovery_dir, unix_now,
     update_panic_mirror, BackupEntry, ProjectSnapshot,
 };
 use crate::renderer::{spawn_render_job, RenderConfig, RenderControl, RenderJobState};
+use crate::storage::{
+    clear_cache, clear_exports, format_bytes, scan_storage_stats, StorageStats,
+};
 use crate::theme::{
     accent_cta_button, apply_pro_theme, collapsible_card, format_timecode, ghost_button,
     ghost_toggle, grid_selector, install_pro_fonts, pro_slider_f32, pro_slider_i32,
-    pro_slider_u32, section_card, segmented_control, ACCENT, BG_ACTIVE_TILE, BG_CARD, BG_INPUT,
-    BG_PANEL, BG_STAGE, BORDER_DIVIDER, BORDER_SUBTLE, RADIUS_CARD, RADIUS_CTRL, STATUS_AMBER,
-    STATUS_GREEN, STATUS_RED, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    pro_slider_u32, section_card, segmented_control, ACCENT, BG_ACTIVE_TILE, BG_CARD,
+    BG_GHOST_HOVER, BG_INPUT, BG_PANEL, BG_STAGE, BORDER_DIVIDER, BORDER_SUBTLE, RADIUS_CARD,
+    RADIUS_CTRL, STATUS_AMBER, STATUS_GREEN, STATUS_RED, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY,
 };
 use crate::timeline::TimelineWidget;
+use crate::updater::{
+    check_for_updates_async, download_and_apply_update_async, UpdateProgress, APP_VERSION,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AppView {
+    Home,
+    Editor,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InspectorTab {
@@ -94,6 +113,27 @@ pub struct ShortCutApp {
     show_backups: bool,
     backup_list: Vec<BackupEntry>,
     crash_recovered_banner: Option<String>,
+
+    view: AppView,
+    current_project_id: Option<String>,
+    current_project_name: String,
+    projects_list: Vec<ProjectSummary>,
+    project_thumbs: HashMap<String, egui::TextureHandle>,
+    project_search: String,
+
+    storage_stats_pending: Arc<Mutex<Option<StorageStats>>>,
+    cached_storage: Option<StorageStats>,
+    show_storage: bool,
+    confirm_clear_exports: bool,
+
+    update_state: Arc<Mutex<UpdateProgress>>,
+    show_updater: bool,
+    startup_update_checked: bool,
+
+    license_state: LicenseState,
+    show_license: bool,
+    license_key_input: String,
+    license_error: Option<String>,
 }
 
 impl ShortCutApp {
@@ -108,6 +148,8 @@ impl ShortCutApp {
         let ffmpeg_ok = find_ffmpeg().is_ok();
         let nvenc_ok = if ffmpeg_ok { nvenc_available() } else { false };
         let now = Instant::now();
+        let license_state = license::load_current_license();
+        let projects_list = projects::list_projects();
 
         let mut app = Self {
             project: None,
@@ -154,6 +196,23 @@ impl ShortCutApp {
             show_backups: false,
             backup_list: Vec::new(),
             crash_recovered_banner: None,
+            view: AppView::Home,
+            current_project_id: None,
+            current_project_name: String::new(),
+            projects_list,
+            project_thumbs: HashMap::new(),
+            project_search: String::new(),
+            storage_stats_pending: Arc::new(Mutex::new(None)),
+            cached_storage: None,
+            show_storage: false,
+            confirm_clear_exports: false,
+            update_state: Arc::new(Mutex::new(UpdateProgress::default())),
+            show_updater: false,
+            startup_update_checked: false,
+            license_state,
+            show_license: false,
+            license_key_input: String::new(),
+            license_error: None,
         };
 
         if rec.crashed {
@@ -162,6 +221,7 @@ impl ShortCutApp {
                 let n_clips = snap.clips.len();
                 match app.restore_snapshot(snap, &cc.egui_ctx) {
                     Ok(()) => {
+                        app.view = AppView::Editor;
                         app.crash_recovered_banner = Some(format!(
                             "Аварийное восстановление: проект «{fname}» ({n_clips} сцен) автоматически открыт после вылета"
                         ));
@@ -175,7 +235,65 @@ impl ShortCutApp {
             }
         }
         app.backup_list = recovery::list_backups();
+        app.refresh_storage_stats(&cc.egui_ctx);
         app
+    }
+
+    fn refresh_storage_stats(&self, ctx: &egui::Context) {
+        let pend = Arc::clone(&self.storage_stats_pending);
+        let ctx_c = ctx.clone();
+        std::thread::spawn(move || {
+            let st = scan_storage_stats();
+            if let Ok(mut g) = pend.lock() {
+                *g = Some(st);
+            }
+            ctx_c.request_repaint();
+        });
+    }
+
+    fn sync_current_project_record(&mut self, ctx: Option<&egui::Context>) {
+        let Some(snap) = self.build_snapshot("autosave") else {
+            return;
+        };
+        let pid = self
+            .current_project_id
+            .get_or_insert_with(|| new_project_id(snap.saved_at_unix))
+            .clone();
+        if self.current_project_name.trim().is_empty() {
+            self.current_project_name = snap.project.filename.clone();
+        }
+        let rec = ProjectRecord {
+            id: pid.clone(),
+            name: self.current_project_name.clone(),
+            created_at: snap.saved_at_unix,
+            updated_at: snap.saved_at_unix,
+            snapshot: snap.clone(),
+        };
+        let _ = save_project(&rec);
+        if let Some(c) = ctx {
+            let tpath = thumb_path_in(&projects_dir(), &pid);
+            generate_thumbnail_async(snap.project.path.clone(), tpath, c.clone());
+        }
+        self.projects_list = projects::list_projects();
+    }
+
+    fn open_saved_project(&mut self, id: &str, ctx: &egui::Context) {
+        match load_project(id) {
+            Ok(rec) => {
+                let rname = rec.name.clone();
+                let rid = rec.id.clone();
+                match self.restore_snapshot(rec.snapshot, ctx) {
+                    Ok(()) => {
+                        self.current_project_id = Some(rid);
+                        self.current_project_name = rname.clone();
+                        self.view = AppView::Editor;
+                        self.show_toast(format!("Открыт проект «{rname}»"), false);
+                    }
+                    Err(e) => self.show_toast(format!("Не удалось открыть проект: {e}"), true),
+                }
+            }
+            Err(e) => self.show_toast(e, true),
+        }
     }
 
     fn build_snapshot(&self, reason: &str) -> Option<ProjectSnapshot> {
@@ -259,9 +377,21 @@ impl ShortCutApp {
         {
             return;
         }
+        let pid_opt = self.current_project_id.clone();
+        let pname = self.current_project_name.clone();
         let flag = Arc::clone(&self.autosave_in_flight);
         std::thread::spawn(move || {
             let _ = recovery::write_autosave(&snap);
+            if let Some(pid) = pid_opt {
+                let rec = ProjectRecord {
+                    id: pid,
+                    name: if pname.trim().is_empty() { snap.project.filename.clone() } else { pname },
+                    created_at: snap.saved_at_unix,
+                    updated_at: snap.saved_at_unix,
+                    snapshot: snap.clone(),
+                };
+                let _ = save_project(&rec);
+            }
             if also_rolling {
                 let mut rsnap = snap;
                 if rsnap.reason == "autosave" {
@@ -306,8 +436,12 @@ impl ShortCutApp {
                 self.active_clip_idx = None;
                 self.waveform_peaks.clear();
                 self.hook_report = None;
+                self.current_project_id = Some(new_project_id(unix_now()));
+                self.current_project_name = meta.filename.clone();
+                self.view = AppView::Editor;
                 self.player.seek_single_frame(&meta, 0.0, ctx);
                 self.run_analysis(ctx);
+                self.sync_current_project_record(Some(ctx));
                 self.trigger_autosave("autosave", false);
                 self.show_toast(format!("Открыто: {}", meta.filename), false);
             }
@@ -426,6 +560,11 @@ impl ShortCutApp {
     }
 
     fn start_export(&mut self, ctx: &egui::Context) {
+        if !self.license_state.is_active() {
+            self.show_license = true;
+            self.show_toast("Активируйте Morozov Studio Pro для экспорта видео", true);
+            return;
+        }
         let Some(ref meta) = self.project else {
             self.show_toast("Сначала откройте видеофайл.", true);
             return;
@@ -534,6 +673,7 @@ impl eframe::App for ShortCutApp {
             c.cancel();
         }
         self.player.stop();
+        self.sync_current_project_record(None);
         if let Some(snap) = self.build_snapshot("exit") {
             let _ = recovery::write_autosave(&snap);
         }
@@ -543,6 +683,22 @@ impl eframe::App for ShortCutApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.startup_update_checked {
+            self.startup_update_checked = true;
+            check_for_updates_async(Arc::clone(&self.update_state), ctx.clone());
+        }
+        if self
+            .update_state
+            .lock()
+            .map(|u| u.ready_to_restart)
+            .unwrap_or(false)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if let Some(st) = self.storage_stats_pending.lock().ok().and_then(|mut g| g.take()) {
+            self.cached_storage = Some(st);
+        }
         // 1. Poll background analysis, music beats & hook audit results
         if self.analyzing {
             let taken = self.analyze_pending.lock().ok().and_then(|mut g| g.take());
@@ -553,6 +709,7 @@ impl eframe::App for ShortCutApp {
                 if !self.clips.is_empty() {
                     self.select_clip(0, ctx);
                 }
+                self.sync_current_project_record(Some(ctx));
                 self.trigger_autosave("autosave", false);
             }
         }
@@ -594,7 +751,7 @@ impl eframe::App for ShortCutApp {
             }
         }
 
-        // --- TOP BAR (Clean Apple/Premiere Pro Toolbar) ---
+        // --- TOP BAR (Morozov Studio Pro Toolbar) ---
         egui::TopBottomPanel::top("topbar")
             .exact_height(50.0)
             .frame(
@@ -605,13 +762,34 @@ impl eframe::App for ShortCutApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
+                    // Brand Monogram "M" + Morozov Studio
+                    let (mr, _) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), egui::Sense::hover());
+                    let mp = ui.painter_at(mr);
+                    mp.rect_filled(mr, Rounding::same(6.0), ACCENT);
+                    mp.text(
+                        mr.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "M",
+                        egui::FontId::proportional(14.0),
+                        Color32::WHITE,
+                    );
+                    ui.add_space(4.0);
                     ui.label(
-                        RichText::new("ShortCut Studio")
+                        RichText::new("Morozov Studio")
                             .strong()
                             .size(15.0)
                             .color(TEXT_PRIMARY),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
+
+                    if self.view == AppView::Editor {
+                        if ghost_button(ui, "← Проекты").clicked() {
+                            self.player.stop();
+                            self.sync_current_project_record(Some(ctx));
+                            self.view = AppView::Home;
+                        }
+                    }
+
                     if ghost_button(ui, "Открыть видео").clicked() {
                         if let Some(path) = rfd::FileDialog::new()
                             .add_filter("Видео", &["mp4", "mov", "mkv", "webm", "avi"])
@@ -621,41 +799,45 @@ impl eframe::App for ShortCutApp {
                         }
                     }
 
-                    if let Some(ref meta) = self.project {
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "{}  •  {}×{}  •  {:.0} FPS  •  {}",
-                                meta.filename,
-                                meta.width,
-                                meta.height,
-                                meta.fps,
-                                format_timecode(meta.duration)
-                            ))
-                            .size(11.5)
-                            .color(TEXT_MUTED),
-                        );
+                    if self.view == AppView::Editor {
+                        if let Some(ref meta) = self.project {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}  •  {}×{}  •  {:.0} FPS  •  {}",
+                                    meta.filename,
+                                    meta.width,
+                                    meta.height,
+                                    meta.fps,
+                                    format_timecode(meta.duration)
+                                ))
+                                .size(11.5)
+                                .color(TEXT_MUTED),
+                            );
+                        }
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let is_rendering =
-                            self.render_state.lock().map(|s| s.running).unwrap_or(false);
-                        let exp_lbl = if self.trailer.merge_clips {
-                            "Собрать Трейлер"
-                        } else {
-                            "Экспорт"
-                        };
-                        if accent_cta_button(ui, exp_lbl, self.project.is_some() && !is_rendering)
-                            .clicked()
-                        {
-                            self.start_export(ctx);
+                        if self.view == AppView::Editor {
+                            let is_rendering =
+                                self.render_state.lock().map(|s| s.running).unwrap_or(false);
+                            let exp_lbl = if self.trailer.merge_clips {
+                                "Собрать Трейлер"
+                            } else {
+                                "Экспорт"
+                            };
+                            if accent_cta_button(ui, exp_lbl, self.project.is_some() && !is_rendering)
+                                .clicked()
+                            {
+                                self.start_export(ctx);
+                            }
+                            ui.add_space(4.0);
                         }
 
-                        ui.add_space(4.0);
                         if ghost_button(ui, "?").on_hover_text("Горячие клавиши").clicked() {
                             self.show_hotkeys = !self.show_hotkeys;
                         }
-                        if ghost_button(ui, "Пресеты").clicked() {
+                        if self.view == AppView::Editor && ghost_button(ui, "Пресеты").clicked() {
                             self.show_presets = !self.show_presets;
                         }
                         if ghost_button(ui, "Бэкапы").clicked() {
@@ -664,11 +846,52 @@ impl eframe::App for ShortCutApp {
                                 self.backup_list = recovery::list_backups();
                             }
                         }
-                        if ghost_button(ui, "Папка output").clicked() {
-                            let od = output_dir();
-                            let mut cmd = Command::new("explorer.exe");
-                            no_window(&mut cmd);
-                            let _ = cmd.arg(od).spawn();
+
+                        // License Pill
+                        let lic_lbl = if self.license_state.is_active() {
+                            "● PRO"
+                        } else {
+                            "● Активация"
+                        };
+                        let lic_col = if self.license_state.is_active() {
+                            STATUS_GREEN
+                        } else {
+                            STATUS_AMBER
+                        };
+                        let lic_btn = egui::Button::new(RichText::new(lic_lbl).size(11.5).color(lic_col))
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .rounding(Rounding::same(RADIUS_CTRL));
+                        if ui.add(lic_btn).clicked() {
+                            self.show_license = !self.show_license;
+                        }
+
+                        // In-App Updater Button with blue badge dot when newer release exists
+                        let has_update = self
+                            .update_state
+                            .lock()
+                            .ok()
+                            .and_then(|u| u.info.as_ref().map(|i| i.is_newer))
+                            .unwrap_or(false);
+                        let upd_text = if has_update { "• Обновления" } else { "Обновления" };
+                        let upd_col = if has_update { ACCENT } else { TEXT_SECONDARY };
+                        let upd_btn = egui::Button::new(RichText::new(upd_text).size(12.0).color(upd_col))
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .rounding(Rounding::same(RADIUS_CTRL));
+                        if ui.add(upd_btn).clicked() {
+                            self.show_updater = !self.show_updater;
+                            if self.show_updater {
+                                check_for_updates_async(Arc::clone(&self.update_state), ctx.clone());
+                            }
+                        }
+
+                        if ghost_button(ui, "Хранилище").clicked() {
+                            self.show_storage = !self.show_storage;
+                            self.confirm_clear_exports = false;
+                            if self.show_storage {
+                                self.refresh_storage_stats(ctx);
+                            }
                         }
                     });
                 });
@@ -685,6 +908,7 @@ impl eframe::App for ShortCutApp {
             )
             .show(ctx, |ui| {
                 let st = self.render_state.lock().map(|s| s.clone()).unwrap_or_default();
+                let was_running = st.running;
                 ui.horizontal_centered(|ui| {
                     if st.running || st.progress > 0.0 {
                         ui.add(
@@ -708,9 +932,11 @@ impl eframe::App for ShortCutApp {
                         ui.label(RichText::new(&st.message).size(11.5).color(TEXT_SECONDARY));
                     } else {
                         ui.label(
-                            RichText::new("100% Офлайн  •  Локальная обработка с диска")
-                                .size(11.5)
-                                .color(TEXT_MUTED),
+                            RichText::new(format!(
+                                "Morozov Studio v{APP_VERSION}  •  100% Офлайн  •  Видео не копируются"
+                            ))
+                            .size(11.5)
+                            .color(TEXT_MUTED),
                         );
                     }
                     if !st.outputs.is_empty() {
@@ -739,8 +965,17 @@ impl eframe::App for ShortCutApp {
                         let (dot_r, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), egui::Sense::hover());
                         ui.painter_at(dot_r).circle_filled(dot_r.center(), 3.5, dot_col);
 
+                        if let Some(ref disk) = self.cached_storage {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(format!("Диск: {}", format_bytes(disk.total_bytes())))
+                                    .size(11.0)
+                                    .color(TEXT_MUTED),
+                            );
+                        }
+
                         if let Some(ts) = self.last_saved_unix {
-                            ui.add_space(10.0);
+                            ui.add_space(8.0);
                             ui.label(
                                 RichText::new(format!("Автосейв: {}", format_relative_age(ts)))
                                     .size(11.0)
@@ -749,7 +984,16 @@ impl eframe::App for ShortCutApp {
                         }
                     });
                 });
+                let _ = was_running;
             });
+
+        if self.view == AppView::Home {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none().fill(BG_STAGE).inner_margin(egui::Margin::same(22.0)))
+                .show(ctx, |ui| {
+                    self.ui_home_hub(ui, ctx);
+                });
+        } else {
 
         // --- LEFT SIDEBAR: ANALYSIS MODE & CLIPS ---
         egui::SidePanel::left("clips_panel")
@@ -1235,6 +1479,7 @@ impl eframe::App for ShortCutApp {
                     }
                 }
             });
+        } // end Editor view
 
         // --- MODALS & TOASTS ---
         if self.show_presets {
@@ -1375,6 +1620,215 @@ impl eframe::App for ShortCutApp {
             }
         }
 
+        if self.show_storage {
+            let mut open = self.show_storage;
+            egui::Window::new("Хранилище и очистка диска")
+                .collapsible(false)
+                .default_width(440.0)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    let st = self.cached_storage.clone().unwrap_or_default();
+                    section_card(ui, "ЗАНЯТО ПРОГРАММОЙ", |ui| {
+                        egui::Grid::new("storage_grid").num_columns(2).spacing([20.0, 8.0]).show(ui, |ui| {
+                            ui.label(RichText::new("Готовые видео (output/)").color(TEXT_SECONDARY));
+                            ui.label(
+                                RichText::new(format!("{}  ({} файлов)", format_bytes(st.output_bytes), st.output_files))
+                                    .monospace()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.end_row();
+                            ui.label(RichText::new("Временный кэш (work/ + uploads/)").color(TEXT_SECONDARY));
+                            ui.label(
+                                RichText::new(format!("{}  ({} файлов)", format_bytes(st.cache_bytes), st.cache_files))
+                                    .monospace()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.end_row();
+                            ui.label(RichText::new("Проекты и бэкапы (защищены)").color(TEXT_SECONDARY));
+                            ui.label(
+                                RichText::new(format!("{}  ({} проектов)", format_bytes(st.projects_bytes), st.projects_count))
+                                    .monospace()
+                                    .color(STATUS_GREEN),
+                            );
+                            ui.end_row();
+                        });
+                    });
+
+                    ui.horizontal(|ui| {
+                        if ui.button("Очистить кэш").clicked() {
+                            let (cnt, freed) = clear_cache();
+                            self.refresh_storage_stats(ctx);
+                            self.show_toast(
+                                format!("Кэш очищен: удалено {cnt} файлов ({})", format_bytes(freed)),
+                                false,
+                            );
+                        }
+                        if ui.button("Экспорты старше 7 дн").clicked() {
+                            let (cnt, freed) = clear_exports(Some(7));
+                            self.refresh_storage_stats(ctx);
+                            self.show_toast(
+                                format!("Удалено {cnt} старых видео ({})", format_bytes(freed)),
+                                false,
+                            );
+                        }
+                        if !self.confirm_clear_exports {
+                            let btn = egui::Button::new(RichText::new("Очистить все экспорты").color(STATUS_RED))
+                                .fill(BG_INPUT)
+                                .stroke(Stroke::new(1.0_f32, STATUS_RED));
+                            if ui.add_enabled(st.output_files > 0, btn).clicked() {
+                                self.confirm_clear_exports = true;
+                            }
+                        } else {
+                            let btn = egui::Button::new(RichText::new("Подтвердить удаление?").color(Color32::WHITE))
+                                .fill(STATUS_RED)
+                                .stroke(Stroke::NONE);
+                            if ui.add(btn).clicked() {
+                                let (cnt, freed) = clear_exports(None);
+                                self.confirm_clear_exports = false;
+                                self.refresh_storage_stats(ctx);
+                                self.show_toast(
+                                    format!("Удалено {cnt} экспортов ({})", format_bytes(freed)),
+                                    false,
+                                );
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ghost_button(ui, "Открыть output").clicked() {
+                            let od = output_dir();
+                            let mut cmd = Command::new("explorer.exe");
+                            no_window(&mut cmd);
+                            let _ = cmd.arg(od).spawn();
+                        }
+                        if ghost_button(ui, "Обновить подсчёт").clicked() {
+                            self.refresh_storage_stats(ctx);
+                        }
+                    });
+                });
+            self.show_storage = open;
+        }
+
+        if self.show_updater {
+            let mut open = self.show_updater;
+            let upd = self.update_state.lock().map(|u| u.clone()).unwrap_or_default();
+            egui::Window::new("Обновление Morozov Studio")
+                .collapsible(false)
+                .default_width(430.0)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new(format!("Установлена версия: v{APP_VERSION}"))
+                            .strong()
+                            .size(13.5)
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(&upd.status_msg).size(12.0).color(if upd.error.is_some() { STATUS_RED } else { TEXT_SECONDARY }));
+                    if upd.downloading {
+                        ui.add_space(6.0);
+                        ui.spinner();
+                        ui.label(
+                            RichText::new(format!("Скачано: {}", format_bytes(upd.downloaded_bytes)))
+                                .monospace()
+                                .size(11.5),
+                        );
+                    }
+                    if let Some(ref info) = upd.info {
+                        ui.add_space(8.0);
+                        if !info.notes.trim().is_empty() {
+                            section_card(ui, &format!("ЧТО НОВОГО В {}", info.latest_version), |ui| {
+                                egui::ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
+                                    ui.label(RichText::new(&info.notes).size(11.5).color(TEXT_SECONDARY));
+                                });
+                            });
+                        }
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(!upd.checking && !upd.downloading, egui::Button::new("Проверить сейчас")).clicked() {
+                            check_for_updates_async(Arc::clone(&self.update_state), ctx.clone());
+                        }
+                        if let Some(ref info) = upd.info {
+                            if info.is_newer
+                                && accent_cta_button(ui, "Скачать и установить", !upd.downloading).clicked()
+                            {
+                                download_and_apply_update_async(
+                                    info.download_url.clone(),
+                                    info.expected_sha256.clone(),
+                                    Arc::clone(&self.update_state),
+                                    ctx.clone(),
+                                );
+                            }
+                        }
+                    });
+                });
+            self.show_updater = open;
+        }
+
+        if self.show_license {
+            let mut open = self.show_license;
+            egui::Window::new("Активация Morozov Studio Pro")
+                .collapsible(false)
+                .default_width(470.0)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    section_card(ui, "ПРИВЯЗКА К ОБОРУДОВАНИЮ (HWID)", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(&self.license_state.hwid)
+                                    .monospace()
+                                    .strong()
+                                    .size(13.5)
+                                    .color(ACCENT),
+                            );
+                            if ghost_button(ui, "Копировать ID").clicked() {
+                                ctx.copy_text(self.license_state.hwid.clone());
+                                self.show_toast("ID устройства скопирован", false);
+                            }
+                        });
+                        ui.label(
+                            RichText::new("Ключ защищён подписью Ed25519 и шифрованием XChaCha20-Poly1305. Перенос на другой ПК невозможен.")
+                                .size(11.0)
+                                .color(TEXT_MUTED),
+                        );
+                    });
+
+                    if let Some(ref pay) = self.license_state.active {
+                        section_card(ui, "СТАТУС ЛИЦЕНЗИИ", |ui| {
+                            ui.label(RichText::new("● Лицензия активна").strong().color(STATUS_GREEN));
+                            ui.label(format!("Владелец: {}", pay.holder));
+                            ui.label(format!("Тариф: {}", pay.tier));
+                            ui.label(format!("ID лицензии: {}", pay.license_id));
+                        });
+                    } else {
+                        section_card(ui, "ВВЕДИТЕ ЛИЦЕНЗИОННЫЙ КЛЮЧ", |ui| {
+                            ui.text_edit_multiline(&mut self.license_key_input);
+                            if let Some(ref err) = self.license_error {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(err).size(11.5).color(STATUS_RED));
+                            }
+                            ui.add_space(8.0);
+                            if accent_cta_button(ui, "Активировать", !self.license_key_input.trim().is_empty()).clicked() {
+                                match license::save_and_verify_license(&self.license_key_input, &self.license_state.hwid) {
+                                    Ok(payload) => {
+                                        self.license_state.active = Some(payload);
+                                        self.license_error = None;
+                                        self.license_key_input.clear();
+                                        self.show_license = false;
+                                        self.show_toast("Morozov Studio Pro успешно активирован!", false);
+                                    }
+                                    Err(e) => {
+                                        self.license_error = Some(e);
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+            self.show_license = open;
+        }
+
         if let Some((ref msg, is_err, _)) = self.toast {
             egui::Area::new(egui::Id::new("toast_overlay"))
                 .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-18.0, -58.0))
@@ -1394,6 +1848,211 @@ impl eframe::App for ShortCutApp {
 }
 
 impl ShortCutApp {
+    fn ui_home_hub(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Мои проекты")
+                    .strong()
+                    .size(20.0)
+                    .color(TEXT_PRIMARY),
+            );
+            ui.add_space(12.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.project_search)
+                    .hint_text("Поиск по проектам...")
+                    .desired_width(220.0),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if accent_cta_button(ui, "+ Новый проект", true).clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Видео", &["mp4", "mov", "mkv", "webm", "avi"])
+                        .pick_file()
+                    {
+                        self.open_video_path(path, ctx);
+                    }
+                }
+            });
+        });
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Видео открываются напрямую с диска без копирования. В каждом проекте сохраняются нарезанные моменты, цвет, звук и титры.")
+                .size(12.0)
+                .color(TEXT_MUTED),
+        );
+        ui.add_space(14.0);
+
+        let q = self.project_search.trim().to_ascii_lowercase();
+        let filtered: Vec<ProjectSummary> = self
+            .projects_list
+            .iter()
+            .filter(|p| {
+                q.is_empty()
+                    || p.name.to_ascii_lowercase().contains(&q)
+                    || p.video_path.to_ascii_lowercase().contains(&q)
+            })
+            .cloned()
+            .collect();
+
+        if filtered.is_empty() {
+            let (rect, resp) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width().min(540.0), 260.0),
+                egui::Sense::click(),
+            );
+            let p = ui.painter_at(rect);
+            p.rect_filled(rect, Rounding::same(10.0), BG_PANEL);
+            p.rect_stroke(rect, Rounding::same(10.0), Stroke::new(1.0_f32, BORDER_SUBTLE));
+            p.text(
+                egui::Pos2::new(rect.center().x, rect.center().y - 20.0),
+                egui::Align2::CENTER_CENTER,
+                "Создайте первый проект",
+                egui::FontId::proportional(16.0),
+                TEXT_PRIMARY,
+            );
+            p.text(
+                egui::Pos2::new(rect.center().x, rect.center().y + 6.0),
+                egui::Align2::CENTER_CENTER,
+                "Перетащите видео сюда или нажмите для выбора файла",
+                egui::FontId::proportional(12.0),
+                TEXT_MUTED,
+            );
+            if resp.clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Видео", &["mp4", "mov", "mkv", "webm", "avi"])
+                    .pick_file()
+                {
+                    self.open_video_path(path, ctx);
+                }
+            }
+            return;
+        }
+
+        let mut open_id: Option<String> = None;
+        let mut del_id: Option<String> = None;
+        let mut relink_id: Option<String> = None;
+
+        let cols = if ui.available_width() > 960.0 { 3 } else { 2 };
+        let gap = 12.0_f32;
+        let card_w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).clamp(240.0, 420.0);
+
+        egui::ScrollArea::vertical().id_salt("home_projects_scroll").show(ui, |ui| {
+            for row in filtered.chunks(cols) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for proj in row {
+                        // Lazy-load thumbnail texture once
+                        if !self.project_thumbs.contains_key(&proj.id) && proj.thumb_path.is_file() {
+                            if let Ok(bytes) = std::fs::read(&proj.thumb_path) {
+                                if let Ok(img) = image::load_from_memory(&bytes) {
+                                    let rgba = img.to_rgba8();
+                                    let (w, h) = rgba.dimensions();
+                                    let cimg = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba.into_raw());
+                                    let tex = ctx.load_texture(format!("thumb_{}", proj.id), cimg, egui::TextureOptions::LINEAR);
+                                    self.project_thumbs.insert(proj.id.clone(), tex);
+                                }
+                            }
+                        }
+
+                        egui::Frame::none()
+                            .fill(BG_CARD)
+                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                            .rounding(Rounding::same(RADIUS_CARD))
+                            .inner_margin(egui::Margin::same(10.0))
+                            .show(ui, |ui| {
+                                ui.set_width(card_w - 22.0);
+                                let thumb_h = ((card_w - 22.0) * 9.0 / 16.0).clamp(110.0, 175.0);
+                                let (trect, tresp) = ui.allocate_exact_size(
+                                    Vec2::new(card_w - 22.0, thumb_h),
+                                    egui::Sense::click(),
+                                );
+                                let tp = ui.painter_at(trect);
+                                if let Some(tex) = self.project_thumbs.get(&proj.id) {
+                                    tp.image(tex.id(), trect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), Color32::WHITE);
+                                } else {
+                                    tp.rect_filled(trect, Rounding::same(6.0), BG_INPUT);
+                                    tp.text(trect.center(), egui::Align2::CENTER_CENTER, "VIDEO", egui::FontId::monospace(14.0), TEXT_MUTED);
+                                }
+                                if tresp.hovered() {
+                                    tp.rect_stroke(trect, Rounding::same(6.0), Stroke::new(1.5_f32, ACCENT));
+                                }
+                                if tresp.clicked() {
+                                    open_id = Some(proj.id.clone());
+                                }
+
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&proj.name).strong().size(13.0).color(TEXT_PRIMARY));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ghost_button(ui, "✕").clicked() {
+                                            del_id = Some(proj.id.clone());
+                                        }
+                                    });
+                                });
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}  •  {}  •  {} сцен  •  {}",
+                                        proj.aspect_label,
+                                        format_timecode(proj.duration),
+                                        proj.clips_count,
+                                        format_relative_age(proj.updated_at)
+                                    ))
+                                    .size(11.5)
+                                    .color(TEXT_MUTED),
+                                );
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if proj.video_exists {
+                                        ui.label(RichText::new("● Файл на месте").size(11.0).color(STATUS_GREEN));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            let b = egui::Button::new(RichText::new("Открыть").size(11.5).color(TEXT_PRIMARY))
+                                                .fill(BG_GHOST_HOVER)
+                                                .stroke(Stroke::NONE)
+                                                .rounding(Rounding::same(RADIUS_CTRL));
+                                            if ui.add(b).clicked() {
+                                                open_id = Some(proj.id.clone());
+                                            }
+                                        });
+                                    } else {
+                                        ui.label(RichText::new("⚠ Видео перемещено").size(11.0).color(STATUS_AMBER));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.small_button("Указать файл").clicked() {
+                                                relink_id = Some(proj.id.clone());
+                                            }
+                                        });
+                                    }
+                                });
+                            });
+                    }
+                });
+                ui.add_space(12.0);
+            }
+        });
+
+        if let Some(id) = open_id {
+            self.open_saved_project(&id, ctx);
+        }
+        if let Some(id) = del_id {
+            projects::delete_project(&id);
+            self.project_thumbs.remove(&id);
+            self.projects_list = projects::list_projects();
+            self.show_toast("Проект удалён из списка (видео на диске сохранено)", false);
+        }
+        if let Some(id) = relink_id {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Видео", &["mp4", "mov", "mkv", "webm", "avi"])
+                .pick_file()
+            {
+                let pstr = path.to_string_lossy().to_string();
+                match relink_project_video(&id, &pstr) {
+                    Ok(_) => {
+                        self.projects_list = projects::list_projects();
+                        self.open_saved_project(&id, ctx);
+                    }
+                    Err(e) => self.show_toast(e, true),
+                }
+            }
+        }
+    }
+
     fn ui_tab_frame(&mut self, ui: &mut egui::Ui) {
         section_card(ui, "ФОРМАТ И ТРЕЙЛЕР", |ui| {
             grid_selector(

@@ -1254,6 +1254,7 @@ pub fn spawn_render_job(cfg: RenderConfig, state_arc: Arc<Mutex<RenderJobState>>
                 }
             }
         }
+        let _ = std::fs::remove_dir_all(work_dir().join(&job_id));
         if let Some(ref c) = ctx_opt {
             c.request_repaint();
         }

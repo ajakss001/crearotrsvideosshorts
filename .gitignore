@@ -12,3 +12,5 @@ work/*
 output/*
 !output/.gitkeep
 rust-app/target/
+*.key
+morozov-keygen.exe

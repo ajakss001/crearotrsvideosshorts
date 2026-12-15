@@ -3,14 +3,18 @@
 mod audio_sfx;
 mod ffmpeg;
 mod highlights;
+mod license;
 mod models;
 mod player;
+mod projects;
 mod renderer;
 mod recovery;
+mod storage;
 mod subtitles;
 mod theme;
 mod timeline;
 mod ui;
+mod updater;
 
 use crate::ffmpeg::app_base_dir;
 use crate::ui::ShortCutApp;
@@ -30,7 +34,7 @@ fn load_window_icon() -> Option<egui::IconData> {
 fn main() -> eframe::Result<()> {
     recovery::install_panic_backup_hook();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("ShortCut Studio — AI Video Editor")
+        .with_title("Morozov Studio — Pro Video Editor")
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([1100.0, 720.0]);
 
@@ -44,7 +48,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "ShortCut Studio",
+        "Morozov Studio",
         options,
         Box::new(|cc| Ok(Box::new(ShortCutApp::new(cc)))),
     )
@@ -451,5 +455,159 @@ mod tests {
         assert_eq!(count, 10, "Backups directory must be pruned to 10 files, got {count}");
 
         let _ = std::fs::remove_dir_all(&rdir);
+    }
+
+    #[test]
+    fn test_ed25519_license_sign_verify_and_aead_hwid_binding() {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine;
+        use ed25519_dalek::{Signer, SigningKey};
+        use crate::license::{
+            load_encrypted_license_in, save_encrypted_license_in, unix_now_lic,
+            verify_license_key_with_pubkey, LicensePayload,
+        };
+
+        let sk = SigningKey::generate(&mut rand::rngs::OsRng);
+        let pk_bytes = sk.verifying_key().to_bytes();
+        let hwid_a = "MRZ-AAAA-BBBB-CCCC-DDDD";
+        let hwid_b = "MRZ-1111-2222-3333-4444";
+
+        let now = unix_now_lic();
+        let payload = LicensePayload {
+            license_id: "LIC-TEST01".to_string(),
+            holder: "Test Buyer".to_string(),
+            hwid: hwid_a.to_string(),
+            tier: "Pro".to_string(),
+            issued_at: now,
+            expires_at: Some(now + 86400),
+        };
+        let json = serde_json::to_vec(&payload).unwrap();
+        let sig = sk.sign(&json);
+        let key = format!(
+            "MRZ1-{}.{}",
+            URL_SAFE_NO_PAD.encode(&json),
+            URL_SAFE_NO_PAD.encode(sig.to_bytes())
+        );
+
+        let ok = verify_license_key_with_pubkey(&key, hwid_a, &pk_bytes).expect("Valid key should pass");
+        assert_eq!(ok.holder, "Test Buyer");
+        assert!(verify_license_key_with_pubkey(&key, hwid_b, &pk_bytes).is_err(), "Wrong HWID must reject");
+
+        // Tamper 1 character in payload
+        let mut tampered = key.clone();
+        tampered.replace_range(6..7, if &tampered[6..7] == "A" { "B" } else { "A" });
+        assert!(verify_license_key_with_pubkey(&tampered, hwid_a, &pk_bytes).is_err(), "Tampered payload must reject");
+
+        // Expired key fails
+        let exp_payload = LicensePayload {
+            expires_at: Some(1_000_000),
+            ..payload.clone()
+        };
+        let ej = serde_json::to_vec(&exp_payload).unwrap();
+        let es = sk.sign(&ej);
+        let exp_key = format!("MRZ1-{}.{}", URL_SAFE_NO_PAD.encode(&ej), URL_SAFE_NO_PAD.encode(es.to_bytes()));
+        assert!(verify_license_key_with_pubkey(&exp_key, hwid_a, &pk_bytes).is_err(), "Expired key must reject");
+
+        // Encrypted license.dat decrypts only on matching HWID_A
+        let ldir = std::env::temp_dir().join(format!("mrz_lic_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ldir);
+        save_encrypted_license_in(&ldir, &key, hwid_a).expect("save_encrypted_license_in failed");
+        let dec = load_encrypted_license_in(&ldir, hwid_a, &pk_bytes).expect("Decrypt on HWID_A failed");
+        assert_eq!(dec.license_id, "LIC-TEST01");
+        assert!(load_encrypted_license_in(&ldir, hwid_b, &pk_bytes).is_err(), "Copy to HWID_B must fail AEAD decrypt");
+        let _ = std::fs::remove_dir_all(&ldir);
+    }
+
+    #[test]
+    fn test_projects_hub_crud_and_relink() {
+        use crate::projects::{
+            delete_project_in, list_projects_in, load_project_in, relink_project_video_in,
+            rename_project_in, save_project_in, ProjectRecord,
+        };
+
+        let tdir = std::env::temp_dir().join(format!("mrz_proj_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tdir);
+        let pdir = tdir.join("projects");
+        let v1 = tdir.join("video_orig.mp4");
+        let v2 = tdir.join("video_moved.mp4");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(&v1, b"dummy video 1").unwrap();
+        std::fs::write(&v2, b"dummy video 2").unwrap();
+
+        let mut snap = make_dummy_snapshot(1_797_100_000, "autosave", "Сцена А");
+        snap.project.path = v1.to_string_lossy().to_string();
+        snap.project.filename = "video_orig.mp4".to_string();
+
+        let rec = ProjectRecord {
+            id: "proj_test_1".to_string(),
+            name: "Мой проект 1".to_string(),
+            created_at: 1_797_100_000,
+            updated_at: 1_797_100_050,
+            snapshot: snap,
+        };
+        save_project_in(&pdir, &rec).expect("save_project_in failed");
+        let list = list_projects_in(&pdir);
+        assert_eq!(list.len(), 1);
+        assert!(list[0].video_exists);
+
+        rename_project_in(&pdir, "proj_test_1", "Переименованный").expect("rename failed");
+        assert_eq!(load_project_in(&pdir, "proj_test_1").unwrap().name, "Переименованный");
+
+        relink_project_video_in(&pdir, "proj_test_1", &v2.to_string_lossy()).expect("relink failed");
+        assert_eq!(
+            load_project_in(&pdir, "proj_test_1").unwrap().snapshot.project.filename,
+            "video_moved.mp4"
+        );
+
+        delete_project_in(&pdir, "proj_test_1");
+        assert!(list_projects_in(&pdir).is_empty());
+        assert!(v2.is_file(), "Deleting project must NOT delete source video file");
+        let _ = std::fs::remove_dir_all(&tdir);
+    }
+
+    #[test]
+    fn test_storage_stats_and_safe_cleanup() {
+        use crate::storage::{clear_cache_in, clear_exports_in, format_bytes, scan_storage_stats_in};
+
+        let root = std::env::temp_dir().join(format!("mrz_stor_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let base = root.join("app");
+        let data = root.join("data");
+        std::fs::create_dir_all(base.join("output")).unwrap();
+        std::fs::create_dir_all(base.join("work").join("_sfx_library")).unwrap();
+        std::fs::create_dir_all(base.join("work").join("job_abc")).unwrap();
+        std::fs::create_dir_all(base.join("uploads")).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+
+        std::fs::write(base.join("output").join("clip1.mp4"), vec![1u8; 4096]).unwrap();
+        std::fs::write(base.join("work").join("_sfx_library").join("boom.wav"), vec![2u8; 1024]).unwrap();
+        std::fs::write(base.join("work").join("job_abc").join("temp.mp4"), vec![3u8; 2048]).unwrap();
+        std::fs::write(base.join("uploads").join("old.mp4"), vec![4u8; 1024]).unwrap();
+
+        let st1 = scan_storage_stats_in(&base, &data);
+        assert_eq!(st1.output_files, 1);
+        assert_eq!(st1.output_bytes, 4096);
+        assert_eq!(st1.cache_bytes, 3072);
+        assert!(format_bytes(2_500_000_000).contains("ГБ"));
+
+        let (cnt_c, freed_c) = clear_cache_in(&base);
+        assert_eq!(cnt_c, 2);
+        assert_eq!(freed_c, 3072);
+        assert!(base.join("work").join("_sfx_library").join("boom.wav").is_file(), "_sfx_library must stay intact");
+        assert!(base.join("output").join("clip1.mp4").is_file(), "output/ must stay intact after clear_cache");
+
+        let (cnt_e, freed_e) = clear_exports_in(&base.join("output"), None);
+        assert_eq!(cnt_e, 1);
+        assert_eq!(freed_e, 4096);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_updater_semver_comparison() {
+        use crate::updater::compare_semver;
+        assert!(compare_semver("2.1.0", "v2.2.0"));
+        assert!(compare_semver("2.1.0", "2.1.1"));
+        assert!(!compare_semver("2.1.0", "v2.1.0"));
+        assert!(!compare_semver("2.1.0", "2.0.9"));
     }
 }
