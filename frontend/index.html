@@ -26,11 +26,24 @@
       <div class="topbar-status">
         <span id="healthBadge" class="pill pill-muted">Проверка системы...</span>
         <span id="projectBadge" class="pill pill-info hidden"></span>
-        <button id="btnOpenOutputTop" class="btn btn-ghost" title="Открыть папку output/">
-          📁 Папка output
+        <button id="btnPresetsMenu" class="btn btn-ghost btn-with-icon hidden" type="button" title="Мои сохранённые пресеты">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3 7h7l-5.5 4.5 2 7L12 16l-6.5 4.5 2-7L2 9h7z"/></svg>
+          <span>Пресеты</span>
         </button>
-        <button id="btnNewProject" class="btn btn-secondary hidden">
-          + Новое видео
+        <button id="btnHotkeys" class="btn btn-ghost btn-with-icon" type="button" title="Горячие клавиши (?)">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        </button>
+        <button id="btnOpenOutputTop" class="btn btn-ghost btn-with-icon" title="Открыть папку output/">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span>Папка output</span>
+        </button>
+        <button id="btnNewProject" class="btn btn-secondary btn-with-icon hidden">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span>Новое видео</span>
+        </button>
+        <button id="btnExportTop" class="btn btn-primary btn-with-icon hidden" type="button" title="Экспорт видео">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>Экспорт</span>
         </button>
       </div>
     </header>
@@ -180,18 +193,23 @@
         <!-- Left Sidebar: Clips -->
         <aside class="panel panel-clips">
           <div class="panel-header">
-            <h3>Найденные клипы</h3>
-            <button id="btnAddClip" class="btn btn-sm btn-secondary">+ Вручную</button>
+            <h3>Сцены</h3>
+            <div class="inline-actions">
+              <button id="btnToggleSelectAll" class="btn btn-xs btn-ghost" type="button" title="Выбрать или снять все">Все</button>
+              <button id="btnAddClip" class="btn btn-sm btn-secondary">+ Вручную</button>
+            </div>
           </div>
+          <div class="clips-drag-hint muted-small">Перетаскивайте карточки, чтобы менять порядок</div>
           <div id="clipsList" class="clips-list"></div>
         </aside>
 
-        <!-- Center Stage: 9:16 Player & Trim -->
+        <!-- Center Stage: Player & Trim -->
         <section class="panel panel-stage">
           <div class="stage-topbar">
             <span id="activeClipTitle" class="stage-title">Клип не выбран</span>
             <div class="stage-badges">
-              <button id="btnSafeZone" class="btn btn-xs btn-ghost" type="button" title="Показать безопасные зоны TikTok / Reels">📱 Сетка 9:16</button>
+              <button id="btnBypassPreview" class="btn btn-xs btn-ghost btn-bypass" type="button" title="Сравнить с оригиналом (клавиша B)">До / После (B)</button>
+              <button id="btnSafeZone" class="btn btn-xs btn-ghost" type="button" title="Показать безопасные зоны TikTok / Reels">Сетка 9:16</button>
               <span id="cropModeBadge" class="pill pill-muted">Режим: Центр</span>
             </div>
           </div>
@@ -226,24 +244,42 @@
           <div class="transport-box">
             <div class="transport-row">
               <div class="transport-btns">
-                <button id="btnPlayPause" class="btn btn-primary btn-sm" title="Space">▶ Пауза/Пуск</button>
-                <button id="btnStepBack" class="btn btn-xs btn-ghost" type="button" title="← (-1 кадр)">◀</button>
-                <button id="btnStepFwd" class="btn btn-xs btn-ghost" type="button" title="→ (+1 кадр)">▶|</button>
-                <button id="btnRazorSplit" class="btn btn-xs btn-secondary" type="button" title="Разрезать клип по ползунку (C)">✂️ Разрез (C)</button>
-                <button id="btnUndo" class="btn btn-xs btn-ghost" type="button" title="Ctrl+Z">↩</button>
-                <button id="btnRedo" class="btn btn-xs btn-ghost" type="button" title="Ctrl+Y">↪</button>
+                <button id="btnPlayPause" class="btn btn-primary btn-sm btn-with-icon" title="Space">
+                  <svg class="ic" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                  <span>Пауза / Пуск</span>
+                </button>
+                <button id="btnStepBack" class="btn btn-xs btn-ghost" type="button" title="← (-1 кадр)">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>
+                </button>
+                <button id="btnStepFwd" class="btn btn-xs btn-ghost" type="button" title="→ (+1 кадр)">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+                </button>
+                <button id="btnRazorSplit" class="btn btn-xs btn-secondary btn-with-icon" type="button" title="Разрезать клип по ползунку (C)">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+                  <span>Разрез (C)</span>
+                </button>
+                <button id="btnUndo" class="btn btn-xs btn-ghost" type="button" title="Отменить (Ctrl+Z)">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+                </button>
+                <button id="btnRedo" class="btn btn-xs btn-ghost" type="button" title="Повторить (Ctrl+Y)">
+                  <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>
+                </button>
               </div>
               <div class="transport-meta">
+                <div class="vu-meter-wrap" title="Живой уровень звука (dBFS)">
+                  <div class="vu-meter-track"><div id="vuMeterFill" class="vu-meter-fill"></div></div>
+                  <span id="vuPeakLabel" class="vu-peak-lbl">-∞</span>
+                </div>
                 <label class="checkbox-inline muted-small">
                   <input id="chkLoopClip" type="checkbox" checked />
                   <span>Цикл</span>
                 </label>
                 <label class="checkbox-inline muted-small" title="Привязывать обрезку к битам музыки">
                   <input id="chkSnapBeat" type="checkbox" checked />
-                  <span>🧲 Beat</span>
+                  <span>Beat</span>
                 </label>
                 <div class="tl-zoom-wrap">
-                  <span class="muted-small">🔍</span>
+                  <svg class="ic-sm muted-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                   <input id="timelineZoom" type="range" min="1" max="8" step="0.5" value="1" title="Зум таймлайна (Ctrl + колесико)" />
                 </div>
                 <span id="timeReadout" class="mono-time">00:00.0 / 00:00.0</span>
@@ -275,604 +311,737 @@
           </div>
         </section>
 
-        <!-- Right Sidebar: Subtitles, Style & Hook Analyzer -->
+        <!-- Right Sidebar: 5-Tab Apple Pro Inspector -->
         <aside class="panel panel-inspector">
-          <div class="tabs">
-            <button class="tab-btn active" data-tab="subtitles">💬 Субтитры</button>
-            <button class="tab-btn" data-tab="style">🎨 Монтаж &amp; FX</button>
-            <button class="tab-btn" data-tab="analyze">📊 Хук 0–100</button>
+          <div class="tabs tabs-5">
+            <button class="tab-btn active" data-tab="frame" title="Формат, трейлер, кадрирование, 4K">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+              <span>Кадр</span>
+            </button>
+            <button class="tab-btn" data-tab="fx" title="Цвет Lumetri, оптика, Speed Ramp">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/></svg>
+              <span>Цвет</span>
+            </button>
+            <button class="tab-btn" data-tab="text" title="Субтитры, шрифты и анимации текста">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+              <span>Текст</span>
+            </button>
+            <button class="tab-btn" data-tab="audio" title="Мастеринг звука, лимитер, EQ, музыка, SFX">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+              <span>Звук</span>
+            </button>
+            <button class="tab-btn" data-tab="analyze" title="Офлайн аудит хука 0-100">
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+              <span>Хук AI</span>
+            </button>
           </div>
 
-          <!-- Tab 1: Interactive Word Editor -->
-          <div id="tabSubtitles" class="tab-content active">
-            <div class="sub-toolbar">
-              <label class="checkbox-inline">
-                <input id="chkRenderSubtitles" type="checkbox" checked />
-                <span>Вшивать субтитры</span>
-              </label>
-              <span id="wordsCountLabel" class="muted-small">0 слов в клипе</span>
-              <label class="checkbox-inline muted-small">
-                <input id="chkShowAllWords" type="checkbox" />
-                <span>Все</span>
-              </label>
-            </div>
-            <div id="noWordsBox" class="no-words-box hidden">
-              <p class="hint-text">Субтитры сейчас не распознаны (плагин Whisper не использовался). Если нужны субтитры, можно распознать речь сейчас:</p>
-              <button id="btnRunWhisperNow" class="btn btn-sm btn-secondary" type="button">🎙️ Распознать речь (Whisper)</button>
-              <span id="studioWhisperStatus" class="muted-small"></span>
-            </div>
-            <p id="wordsEditorHint" class="hint-text">Нажмите на таймкод, чтобы перейти к слову. Редактируйте текст прямо в списке — изменения сразу попадут в превью и рендер.</p>
-            <div id="wordsEditor" class="words-editor"></div>
-          </div>
-
-          <!-- Tab 2: Style, Framing, Jump-cut, Audio -->
-          <div id="tabStyle" class="tab-content">
-            <div class="inspector-section">
-              <h4>Стиль субтитров (CapCut Viral)</h4>
-              <div class="form-row">
-                <label for="subViralPreset">Пресет субтитров</label>
-                <select id="subViralPreset">
-                  <option value="default" selected>Стандартный CapCut</option>
-                  <option value="hormozi">Hormozi (крупный жёлто-зелёный)</option>
-                  <option value="mrbeast">MrBeast (жирный Impact + контур)</option>
-                  <option value="neon_glow">Neon Glow (неоновое свечение)</option>
-                  <option value="pop_bounce">Pop / Bounce (пружина)</option>
-                </select>
-              </div>
-              <div class="form-row">
-                <label for="subFont">Шрифт</label>
-                <select id="subFont">
-                  <option value="Montserrat ExtraBold" selected>Montserrat ExtraBold (TikTok / CapCut)</option>
-                  <option value="Impact">Impact (MrBeast / Жирный)</option>
-                  <option value="Arial Black">Arial Black (Широкий)</option>
-                  <option value="Segoe UI">Segoe UI Bold (Apple / Чистый)</option>
-                  <option value="Georgia">Georgia (Кино / Антиква)</option>
-                  <option value="Times New Roman">Times New Roman (Классика)</option>
-                  <option value="Consolas">Consolas (Техно / Моно)</option>
-                  <option value="Trebuchet MS">Trebuchet MS (Трейлерный)</option>
-                  <option value="Bahnschrift">Bahnschrift (Индустриальный)</option>
-                </select>
-              </div>
-              <div class="form-row inline-split">
-                <div>
-                  <label for="subTextAnim">Анимация текста</label>
-                  <select id="subTextAnim">
-                    <option value="pop" selected>Pop / Bounce</option>
-                    <option value="typewriter">Буква за буквой (Typewriter)</option>
-                    <option value="fade_up">Плавное появление</option>
-                    <option value="none">Без анимации</option>
-                  </select>
-                </div>
-                <div>
-                  <label for="subSpacing">Интервал букв: <strong id="subSpacingVal">0</strong></label>
-                  <input id="subSpacing" type="range" min="-2" max="16" step="1" value="0" />
-                </div>
-              </div>
-              <div class="form-row">
-                <label for="subSize">Размер шрифта: <strong id="subSizeVal">68</strong> px</label>
-                <input id="subSize" type="range" min="20" max="160" step="2" value="68" />
-              </div>
-              <div class="form-row inline-split">
-                <div>
-                  <label for="subBoxWidth">Ширина блока: <strong id="subBoxWVal">86</strong>%</label>
-                  <input id="subBoxWidth" type="range" min="35" max="98" step="2" value="86" />
-                </div>
-                <div>
-                  <label for="subRotation">Поворот: <strong id="subRotVal">0</strong>°</label>
-                  <input id="subRot" type="range" min="-45" max="45" step="1" value="0" />
-                </div>
-              </div>
-              <div class="form-row">
-                <label>Положение (или перетащите мышкой на превью!)</label>
-                <div class="segmented" id="subPosGroup">
-                  <button type="button" class="seg-btn active" data-val="bottom">Низ</button>
-                  <button type="button" class="seg-btn" data-val="center">Центр</button>
-                  <button type="button" class="seg-btn" data-val="top">Верх</button>
-                  <button type="button" class="seg-btn" data-val="custom">Свободно</button>
-                </div>
-              </div>
-              <div class="form-row inline-split">
-                <div>
-                  <label for="subScope">Применить позицию</label>
-                  <select id="subScope">
-                    <option value="all" selected>Ко всем субтитрам клипа</option>
-                    <option value="segment">Только к текущему сегменту</option>
-                  </select>
-                </div>
-                <label class="checkbox-inline" style="margin-top: 20px;">
-                  <input id="subAutoEmoji" type="checkbox" />
-                  <span>Авто-эмодзи</span>
-                </label>
-              </div>
-              <div class="form-row">
-                <label>Цвет подсветки активного слова</label>
-                <div class="color-swatches" id="subColorGroup">
-                  <button type="button" class="swatch swatch-yellow active" data-val="yellow" title="Жёлтый"></button>
-                  <button type="button" class="swatch swatch-red" data-val="red" title="Красный"></button>
-                  <button type="button" class="swatch swatch-green" data-val="green" title="Зелёный"></button>
-                  <button type="button" class="swatch swatch-white" data-val="white" title="Белый"></button>
-                </div>
-              </div>
-              <div class="form-row inline-split">
-                <div>
-                  <label for="subGroupSize">Слов на экране</label>
-                  <select id="subGroupSize">
-                    <option value="2">2 слова</option>
-                    <option value="3" selected>3 слова</option>
-                    <option value="4">4 слова</option>
-                    <option value="5">5 слов</option>
-                    <option value="6">6 слов</option>
-                  </select>
-                </div>
-                <label class="checkbox-inline" style="margin-top: 20px;">
-                  <input id="subPopAnim" type="checkbox" checked />
-                  <span>Pop-анимация</span>
-                </label>
-              </div>
-              <label class="checkbox-inline">
-                <input id="subAutoFit" type="checkbox" checked />
-                <span>Авто-подгонка шрифта по ширине</span>
-              </label>
-            </div>
-
-            <div class="inspector-section">
-              <h4>Монтаж Premiere Pro &amp; After Effects</h4>
-              <div class="form-row">
-                <label for="fxPreset">Базовый профиль</label>
-                <select id="fxPreset">
-                  <option value="pro_reels" selected>Reels / Shorts Pro (по умолчанию)</option>
-                  <option value="gaming_punch">Gaming Punch (контраст и цвет)</option>
-                  <option value="cinema">Cinema (Teal &amp; Orange)</option>
-                  <option value="clean">Без эффектов (Clean)</option>
-                </select>
-              </div>
-              <div class="fx-toggles-grid">
-                <label class="checkbox-inline"><input id="fxColorGrade" type="checkbox" checked /><span>Авто-цвет</span></label>
-                <label class="checkbox-inline"><input id="fxMotionZoom" type="checkbox" checked /><span>Плавный зум</span></label>
-                <label class="checkbox-inline"><input id="fxSmartZoom" type="checkbox" /><span>✨ Оживить кадр (Punch-In)</span></label>
-                <label class="checkbox-inline"><input id="fxSharpen" type="checkbox" checked /><span>Резкость (CAS)</span></label>
-                <label class="checkbox-inline"><input id="fxVignette" type="checkbox" /><span>Виньетка</span></label>
-                <label class="checkbox-inline"><input id="fxFades" type="checkbox" checked /><span>Fade In / Out</span></label>
-                <label class="checkbox-inline"><input id="fxVoiceEnhance" type="checkbox" checked /><span>Essential Sound</span></label>
-                <label class="checkbox-inline"><input id="fxBlurBorder" type="checkbox" checked /><span>Рамка в Blur-фоне</span></label>
-              </div>
-              <div class="form-row inline-split" style="margin-top: 8px;">
-                <div>
-                  <label for="fxSpeedRamp">Speed Ramp (кривая)</label>
-                  <select id="fxSpeedRamp">
-                    <option value="none" selected>Ровная скорость</option>
-                    <option value="fast_in">Быстрый влёт (1.75x → 1x)</option>
-                    <option value="hero_slowmo">Слоумо акцент (1x → 0.6x → 1x)</option>
-                    <option value="ramp_out">Ускорение финала (1x → 1.75x)</option>
-                  </select>
-                </div>
-                <div>
-                  <label for="fxHookVfx">Хук-эффект старта (AE)</label>
-                  <select id="fxHookVfx">
-                    <option value="none" selected>Без эффекта</option>
-                    <option value="camera_shake">Camera Shake (тряска)</option>
-                    <option value="white_flash">White Flash (вспышка)</option>
-                    <option value="glitch_rgb">RGB Glitch (сбой)</option>
-                    <option value="zoom_blur">Zoom Blur (размытие)</option>
-                  </select>
-                </div>
-              </div>
-              <div class="fx-toggles-grid" style="margin-top: 10px;">
+          <!-- TAB 1: FRAME & TRAILER -->
+          <div id="tabFrame" class="tab-content active">
+            <details class="inspector-acc" open>
+              <summary>
+                <span>Формат и сборка трейлера</span>
+              </summary>
+              <div class="acc-body">
                 <div class="form-row">
-                  <label>Bloom (свечение): <strong id="bloomVal">0</strong>%</label>
-                  <input id="fxBloom" type="range" min="0" max="100" step="5" value="0" />
+                  <label>Соотношение сторон</label>
+                  <div class="segmented" id="aspectRatioGroup">
+                    <button type="button" class="seg-btn active" data-val="9:16">9:16 Shorts</button>
+                    <button type="button" class="seg-btn" data-val="16:9">16:9 YouTube</button>
+                    <button type="button" class="seg-btn" data-val="2.39:1">2.39:1 Кино</button>
+                  </div>
                 </div>
-                <div class="form-row">
-                  <label>35mm Film Grain: <strong id="grainVal">0</strong>%</label>
-                  <input id="fxGrain" type="range" min="0" max="100" step="5" value="0" />
-                </div>
-                <div class="form-row">
-                  <label>RGB Аберрация: <strong id="chromaVal">0</strong>%</label>
-                  <input id="fxChroma" type="range" min="0" max="100" step="5" value="0" />
-                </div>
-              </div>
-              <label class="checkbox-inline" style="margin-top: 6px;">
-                <input id="fxOpticalFlow" type="checkbox" />
-                <span>🎞️ Шёлковый Slow-Mo (Optical Flow интерполяция кадров)</span>
-              </label>
-            </div>
-
-            <div class="inspector-section">
-              <h4>Цветокоррекция Lumetri &amp; LUT (.cube)</h4>
-              <div class="form-row">
-                <label for="lumetriPreset">Пресет Lumetri</label>
-                <select id="lumetriPreset">
-                  <option value="none" selected>Ручная / По умолчанию</option>
-                  <option value="crisp_clean">Crisp Clean</option>
-                  <option value="moody_dark">Moody Dark</option>
-                  <option value="teal_orange">Teal &amp; Orange</option>
-                  <option value="warm_film">Warm Film</option>
-                </select>
-              </div>
-              <div class="fx-toggles-grid">
-                <div class="form-row">
-                  <label>Экспозиция: <strong id="lumExpVal">0.00</strong></label>
-                  <input id="lumetriExposure" type="range" min="-0.3" max="0.3" step="0.02" value="0" />
-                </div>
-                <div class="form-row">
-                  <label>Контраст: <strong id="lumConVal">1.00</strong></label>
-                  <input id="lumetriContrast" type="range" min="0.7" max="1.5" step="0.02" value="1" />
-                </div>
-                <div class="form-row">
-                  <label>Насыщенность: <strong id="lumSatVal">1.00</strong></label>
-                  <input id="lumetriSaturation" type="range" min="0" max="1.8" step="0.02" value="1" />
-                </div>
-                <div class="form-row">
-                  <label>Температура: <strong id="lumTempVal">0.00</strong></label>
-                  <input id="lumetriTemp" type="range" min="-0.25" max="0.25" step="0.01" value="0" />
-                </div>
-                <div class="form-row">
-                  <label>Резкость: <strong id="lumSharpVal">0.00</strong></label>
-                  <input id="lumetriSharp" type="range" min="0" max="1" step="0.05" value="0" />
-                </div>
-                <div class="form-row">
-                  <label>Виньетка: <strong id="lumVigVal">0.00</strong></label>
-                  <input id="lumetriVig" type="range" min="0" max="0.5" step="0.02" value="0" />
-                </div>
-              </div>
-              <div class="form-row">
-                <label for="lutFileInput">3D LUT (.cube файл, опционально)</label>
-                <input id="lutFileInput" type="file" accept=".cube" />
-                <span id="lutStatus" class="muted-small">LUT не загружен</span>
-              </div>
-            </div>
-
-            <div class="inspector-section">
-              <h4>Формат кадра &amp; Трейлер (9:16 / 16:9 / 2.39:1)</h4>
-              <div class="form-row">
-                <label>Соотношение сторон</label>
-                <div class="segmented" id="aspectRatioGroup">
-                  <button type="button" class="seg-btn active" data-val="9:16">9:16 Shorts</button>
-                  <button type="button" class="seg-btn" data-val="16:9">16:9 YouTube</button>
-                  <button type="button" class="seg-btn" data-val="2.39:1">2.39:1 Кино</button>
-                </div>
-              </div>
-              <div class="trailer-box">
-                <label class="checkbox-inline">
-                  <input id="trailerMerge" type="checkbox" />
-                  <span>🎬 Склеить отмеченные клипы в 1 трейлер (AAA)</span>
-                </label>
-                <div id="trailerSettingsBox" class="hidden" style="margin-top: 8px;">
-                  <div class="form-row inline-split">
-                    <div>
-                      <label for="trailerTransition">Переход между сценами</label>
-                      <select id="trailerTransition">
-                        <option value="dip_black" selected>Dip to Black (Кино)</option>
-                        <option value="fade">Crossfade (Плавный)</option>
-                        <option value="flash">White Flash (Вспышка)</option>
-                        <option value="zoom_in">Zoom In (Наезд)</option>
-                        <option value="wipe_left">Wipe Left (Пролёт)</option>
-                        <option value="cut">Hard Cut (Резкий)</option>
-                      </select>
+                <div class="trailer-box">
+                  <label class="checkbox-inline">
+                    <input id="trailerMerge" type="checkbox" />
+                    <span>Склеить отмеченные клипы в 1 трейлер (AAA)</span>
+                  </label>
+                  <div id="trailerSettingsBox" class="hidden" style="margin-top: 8px;">
+                    <div class="form-row inline-split">
+                      <div>
+                        <label for="trailerTransition">Переход между сценами</label>
+                        <select id="trailerTransition">
+                          <option value="dip_black" selected>Dip to Black (Кино)</option>
+                          <option value="fade">Crossfade (Плавный)</option>
+                          <option value="flash">White Flash (Вспышка)</option>
+                          <option value="zoom_in">Zoom In (Наезд)</option>
+                          <option value="wipe_left">Wipe Left (Пролёт)</option>
+                          <option value="cut">Hard Cut (Резкий)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label for="trailerTransDur">Длит.: <strong id="trailerTransDurVal">0.35</strong>с</label>
+                        <input id="trailerTransDur" type="range" min="0.1" max="1.0" step="0.05" value="0.35" />
+                      </div>
                     </div>
-                    <div>
-                      <label for="trailerTransDur">Длит.: <strong id="trailerTransDurVal">0.35</strong>с</label>
-                      <input id="trailerTransDur" type="range" min="0.1" max="1.0" step="0.05" value="0.35" />
+                    <label class="checkbox-inline" style="margin-bottom: 6px;">
+                      <input id="trailerBeatSync" type="checkbox" />
+                      <span>Авто-подгонка сцен под биты музыки</span>
+                    </label>
+                    <label class="checkbox-inline" style="margin-bottom: 6px;">
+                      <input id="trailerAutoSfx" type="checkbox" />
+                      <span>Авто-саунддизайн (Riser, Braaam, Sub-Drop)</span>
+                    </label>
+                    <label class="checkbox-inline" style="margin-bottom: 8px;">
+                      <input id="trailerLowpassIntro" type="checkbox" />
+                      <span>Low-pass Intro (приглушённый старт → дроп)</span>
+                    </label>
+                    <div class="form-row">
+                      <label for="trailerIntroTitle">Вступительная Title Card (Intro)</label>
+                      <input id="trailerIntroTitle" type="text" placeholder="THIS CHANGES EVERYTHING..." />
+                    </div>
+                    <div class="form-row" style="margin-bottom: 0;">
+                      <label for="trailerOutroTitle">Финальная Title Card (Outro)</label>
+                      <input id="trailerOutroTitle" type="text" placeholder="COMING SOON" />
                     </div>
                   </div>
-                  <label class="checkbox-inline" style="margin-bottom: 6px;">
-                    <input id="trailerBeatSync" type="checkbox" />
-                    <span>🎵 Авто-подгонка длин сцен под биты музыки</span>
-                  </label>
-                  <label class="checkbox-inline" style="margin-bottom: 6px;">
-                    <input id="trailerAutoSfx" type="checkbox" />
-                    <span>🔊 Авто-саунддизайн (Riser, Braaam, Sub-Drop на склейках)</span>
-                  </label>
-                  <label class="checkbox-inline" style="margin-bottom: 8px;">
-                    <input id="trailerLowpassIntro" type="checkbox" />
-                    <span>🌊 Low-pass Intro (приглушённый старт → удар дропа)</span>
-                  </label>
-                  <div class="form-row">
-                    <label for="trailerIntroTitle">Вступительная Title Card (Intro, опционально)</label>
-                    <input id="trailerIntroTitle" type="text" placeholder="THIS CHANGES EVERYTHING..." />
-                  </div>
-                  <div class="form-row" style="margin-bottom: 0;">
-                    <label for="trailerOutroTitle">Финальная Title Card (Outro, опционально)</label>
-                    <input id="trailerOutroTitle" type="text" placeholder="COMING SOON" />
-                  </div>
                 </div>
               </div>
-              <div class="form-row" style="margin-top: 10px;">
-                <label>Режим кадрирования</label>
-                <div class="segmented segmented-wrap" id="cropModeGroup">
-                  <button type="button" class="seg-btn active" data-val="center">Центр / X</button>
-                  <button type="button" class="seg-btn" data-val="streamer_layout">🎥 Вебка + Видео</button>
-                  <button type="button" class="seg-btn" data-val="zoom_pan">Zoom &amp; Pan</button>
-                  <button type="button" class="seg-btn" data-val="blur_bg">Размытый фон</button>
-                  <button type="button" class="seg-btn" data-val="fit_black">Вписать (чёрный)</button>
-                  <button type="button" class="seg-btn" data-val="split_top">Split (верх+низ)</button>
-                  <button type="button" class="seg-btn" data-val="autotrack">Авто-трекинг</button>
-                </div>
-              </div>
+            </details>
 
-              <!-- Twitch-style Webcam + Content Layout Editor & Smart Pause-to-Webcam -->
-              <div id="streamerLayoutPanel" class="streamer-panel hidden">
-                <div class="muted-small" style="margin-bottom: 6px;">
-                  Перетащите розовую рамку на <strong>Вебку</strong>, а голубую на <strong>Видео</strong> (как в Twitch):
-                </div>
-                <div id="layoutEditorBox" class="layout-editor-box">
-                  <video id="layoutSourceVideo" muted playsinline preload="auto"></video>
-                  <div id="contentRectBox" class="le-box le-content">
-                    <span class="le-tag">Видео</span>
-                    <span class="le-resize"></span>
+            <details class="inspector-acc" open>
+              <summary><span>Кадрирование и 4K / FPS</span></summary>
+              <div class="acc-body">
+                <div class="form-row">
+                  <label>Режим кадрирования</label>
+                  <div class="segmented segmented-wrap" id="cropModeGroup">
+                    <button type="button" class="seg-btn active" data-val="center">Центр / X</button>
+                    <button type="button" class="seg-btn" data-val="streamer_layout">Вебка + Видео</button>
+                    <button type="button" class="seg-btn" data-val="zoom_pan">Zoom &amp; Pan</button>
+                    <button type="button" class="seg-btn" data-val="blur_bg">Размытый фон</button>
+                    <button type="button" class="seg-btn" data-val="fit_black">Вписать (чёрный)</button>
+                    <button type="button" class="seg-btn" data-val="split_top">Split (верх+низ)</button>
+                    <button type="button" class="seg-btn" data-val="autotrack">Авто-трекинг</button>
                   </div>
-                  <div id="webcamRectBox" class="le-box le-webcam">
-                    <span class="le-tag">Вебка</span>
-                    <span class="le-resize"></span>
+                </div>
+
+                <!-- Twitch-style Webcam + Content Layout Editor & Smart Pause-to-Webcam -->
+                <div id="streamerLayoutPanel" class="streamer-panel hidden">
+                  <div class="muted-small" style="margin-bottom: 6px;">
+                    Перетащите серую рамку на <strong>Вебку</strong>, белую на <strong>Видео</strong>:
                   </div>
-                </div>
-                <div class="corner-presets">
-                  <button type="button" class="btn btn-xs btn-ghost corner-btn" data-corner="tl">↖ Лево-верх</button>
-                  <button type="button" class="btn btn-xs btn-ghost corner-btn" data-corner="bl">↙ Лево-низ</button>
-                  <button type="button" class="btn btn-xs btn-ghost corner-btn" data-corner="tr">↗ Право-верх</button>
-                  <button type="button" class="btn btn-xs btn-ghost corner-btn" data-corner="br">↘ Право-низ</button>
-                </div>
-                <div class="form-row" style="margin-top: 8px;">
-                  <label for="streamerSplitRatio">Высота вебки сверху: <strong id="streamerSplitVal">38</strong>%</label>
-                  <input id="streamerSplitRatio" type="range" min="20" max="65" step="1" value="38" />
-                </div>
-                <label class="checkbox-inline" style="margin-top: 4px;">
-                  <input id="streamerSmartSwitch" type="checkbox" checked />
-                  <span>🎯 Умный автотрекинг: переходить на вебку, когда видео на паузе</span>
-                </label>
-                <div id="streamerSmartOptions">
+                  <div id="layoutEditorBox" class="layout-editor-box">
+                    <video id="layoutSourceVideo" muted playsinline preload="auto"></video>
+                    <div id="contentRectBox" class="le-box le-content">
+                      <span class="le-tag">Видео</span>
+                      <span class="le-resize"></span>
+                    </div>
+                    <div id="webcamRectBox" class="le-box le-webcam">
+                      <span class="le-tag">Вебка</span>
+                      <span class="le-resize"></span>
+                    </div>
+                  </div>
+                  <div class="corner-presets">
+                    <button type="button" class="btn btn-xs btn-ghost corner-btn" data-corner="tl">↖ Лево-верх</button>
+                    <button type="button" class="btn btn-xs btn-ghost corner-btn" data-corner="bl">↙ Лево-низ</button>
+                    <button type="button" class="btn btn-xs btn-ghost corner-btn" data-corner="tr">↗ Право-верх</button>
+                    <button type="button" class="btn btn-xs btn-ghost corner-btn" data-corner="br">↘ Право-низ</button>
+                  </div>
                   <div class="form-row" style="margin-top: 8px;">
-                    <label>Резкость перехода на ведущего и обратно</label>
-                    <div class="segmented" id="streamerTransMode">
-                      <button type="button" class="seg-btn" data-val="cut">⚡ Резко (кадр)</button>
-                      <button type="button" class="seg-btn active" data-val="smooth">🌊 Плавно</button>
+                    <label for="streamerSplitRatio">Высота вебки сверху: <strong id="streamerSplitVal">38</strong>%</label>
+                    <input id="streamerSplitRatio" type="range" min="20" max="65" step="1" value="38" />
+                  </div>
+                  <label class="checkbox-inline" style="margin-top: 4px;">
+                    <input id="streamerSmartSwitch" type="checkbox" checked />
+                    <span>Переходить на вебку, когда видео на паузе</span>
+                  </label>
+                  <div id="streamerSmartOptions">
+                    <div class="form-row" style="margin-top: 8px;">
+                      <label>Резкость перехода</label>
+                      <div class="segmented" id="streamerTransMode">
+                        <button type="button" class="seg-btn" data-val="cut">Резко (кадр)</button>
+                        <button type="button" class="seg-btn active" data-val="smooth">Плавно</button>
+                      </div>
+                    </div>
+                    <div id="streamerTransDurRow" class="form-row">
+                      <label for="streamerTransDur">Длительность перехода: <strong id="streamerTransDurVal">0.35</strong> сек</label>
+                      <input id="streamerTransDur" type="range" min="0.10" max="1.00" step="0.05" value="0.35" />
+                    </div>
+                    <div class="form-row">
+                      <label for="streamerPauseSens">Чувствительность паузы: <strong id="streamerPauseSensVal">2.4</strong></label>
+                      <input id="streamerPauseSens" type="range" min="0.8" max="8.0" step="0.2" value="2.4" />
+                    </div>
+                    <div class="form-row inline-split" style="align-items: center;">
+                      <button id="btnTestStreamerSwitch" class="btn btn-xs btn-secondary" type="button">Проверить переходы</button>
+                      <span id="streamerSwitchStatus" class="muted-small"></span>
                     </div>
                   </div>
-                  <div id="streamerTransDurRow" class="form-row">
-                    <label for="streamerTransDur">Длительность плавного перехода: <strong id="streamerTransDurVal">0.35</strong> сек</label>
-                    <input id="streamerTransDur" type="range" min="0.10" max="1.00" step="0.05" value="0.35" />
-                  </div>
-                  <div class="form-row">
-                    <label for="streamerPauseSens">Чувствительность паузы видео: <strong id="streamerPauseSensVal">2.4</strong></label>
-                    <input id="streamerPauseSens" type="range" min="0.8" max="8.0" step="0.2" value="2.4" />
-                  </div>
-                  <div class="form-row inline-split" style="align-items: center;">
-                    <button id="btnTestStreamerSwitch" class="btn btn-xs btn-secondary" type="button">🔍 Проверить переходы</button>
-                    <span id="streamerSwitchStatus" class="muted-small"></span>
-                  </div>
                 </div>
-              </div>
-              <div id="zoomRow" class="form-row">
-                <label for="cropZoom">Масштаб (Zoom): <strong id="cropZoomVal">1.00</strong>x</label>
-                <input id="cropZoom" type="range" min="1" max="2.5" step="0.05" value="1" />
-              </div>
-              <div id="xOffsetRow" class="form-row">
-                <label for="cropXOffset">Сдвиг по X (или перетащите видео): <strong id="cropXVal">0.00</strong></label>
-                <input id="cropXOffset" type="range" min="-1" max="1" step="0.02" value="0" />
-              </div>
-              <div id="yOffsetRow" class="form-row">
-                <label for="cropYOffset">Сдвиг по Y (вверх/вниз): <strong id="cropYVal">0.00</strong></label>
-                <input id="cropYOffset" type="range" min="-1" max="1" step="0.02" value="0" />
-              </div>
-              <div class="form-row inline-split">
-                <label class="checkbox-inline">
-                  <input id="cropMirror" type="checkbox" />
-                  <span>Отразить (Mirror)</span>
-                </label>
-                <div class="segmented" id="cropFpsGroup">
-                  <button type="button" class="seg-btn active" data-val="30">30 FPS</button>
-                  <button type="button" class="seg-btn" data-val="60">60 FPS</button>
-                </div>
-              </div>
-              <div class="upscale-4k-box">
-                <label class="checkbox-inline">
-                  <input id="cropUpscale4k" type="checkbox" />
-                  <span>✨ Апскейл 4K Ultra (2160×3840) + строго 60 FPS</span>
-                </label>
-                <div class="upscale-4k-hint">
-                  Lanczos + CAS детализация + нативные 4K субтитры + GPU NVENC
-                </div>
-                <div id="upscaleSharpRow" class="form-row hidden" style="margin-top: 8px; margin-bottom: 0;">
-                  <label for="cropUpscaleSharp">Детализация 4K: <strong id="cropUpscaleSharpVal">0.35</strong></label>
-                  <input id="cropUpscaleSharp" type="range" min="0" max="1" step="0.05" value="0.35" />
-                </div>
-              </div>
-            </div>
 
-            <div class="inspector-section">
-              <h4>Текст, Шрифты и Анимации (CapCut)</h4>
-              <div class="form-row">
-                <label>Скорость клипа: <strong id="fxSpeedVal">1.00</strong>x</label>
-                <div class="segmented" id="fxSpeedGroup">
-                  <button type="button" class="seg-btn" data-val="0.5">0.5x</button>
-                  <button type="button" class="seg-btn" data-val="0.75">0.75x</button>
-                  <button type="button" class="seg-btn active" data-val="1">1x</button>
-                  <button type="button" class="seg-btn" data-val="1.25">1.25x</button>
-                  <button type="button" class="seg-btn" data-val="1.5">1.5x</button>
-                  <button type="button" class="seg-btn" data-val="2">2x</button>
+                <div id="zoomRow" class="form-row">
+                  <label for="cropZoom">Масштаб (Zoom): <strong id="cropZoomVal">1.00</strong>x</label>
+                  <input id="cropZoom" type="range" min="1" max="2.5" step="0.05" value="1" />
                 </div>
-              </div>
-              <div class="form-row">
-                <label for="fxCapcutFilter">Фильтр CapCut</label>
-                <select id="fxCapcutFilter">
-                  <option value="none" selected>Без фильтра</option>
-                  <option value="warm_sunset">Warm Sunset (тёплый)</option>
-                  <option value="cold_ice">Cold Ice (холодный)</option>
-                  <option value="bw_noir">B&amp;W Noir (чёрно-белый)</option>
-                  <option value="vhs_rgb">VHS / RGB Split</option>
-                  <option value="film_grain">Кино-зерно (Film Grain)</option>
-                </select>
-              </div>
-              <div class="form-row">
-                <label for="fxBannerText">Текст / плашка поверх видео (без лимита, перетаскивается на превью)</label>
-                <textarea id="fxBannerText" rows="2" placeholder="Любой длинный текст или титр (без ограничений символов)..."></textarea>
-              </div>
-              <div class="form-row inline-split">
-                <div>
-                  <label for="fxBannerFont">Шрифт текста</label>
-                  <select id="fxBannerFont">
-                    <option value="Montserrat ExtraBold" selected>Montserrat ExtraBold (CapCut)</option>
-                    <option value="Impact">Impact (Жирный плакатный)</option>
-                    <option value="Arial Black">Arial Black (Широкий)</option>
-                    <option value="Segoe UI">Segoe UI Bold (Apple)</option>
-                    <option value="Georgia">Georgia (Кино / Антиква)</option>
-                    <option value="Times New Roman">Times New Roman (Эпик)</option>
-                    <option value="Consolas">Consolas (Код / Техно)</option>
-                    <option value="Trebuchet MS">Trebuchet MS (Трейлер)</option>
-                    <option value="Bahnschrift">Bahnschrift (Строгий)</option>
-                  </select>
+                <div id="xOffsetRow" class="form-row">
+                  <label for="cropXOffset">Сдвиг по X: <strong id="cropXVal">0.00</strong></label>
+                  <input id="cropXOffset" type="range" min="-1" max="1" step="0.02" value="0" />
                 </div>
-                <div>
-                  <label for="fxBannerAnim">Анимация появления</label>
-                  <select id="fxBannerAnim">
-                    <option value="fade_zoom" selected>Кино Fade + Zoom</option>
-                    <option value="typewriter">Буква за буквой (Typewriter)</option>
-                    <option value="pop_in">Pop / Пружина (CapCut)</option>
-                    <option value="slide_up">Выезд снизу (Slide Up)</option>
-                    <option value="glitch_in">Glitch Появление</option>
-                    <option value="cinema_tracking">Разлёт букв (Cinema)</option>
-                    <option value="none">Без анимации</option>
-                  </select>
+                <div id="yOffsetRow" class="form-row">
+                  <label for="cropYOffset">Сдвиг по Y: <strong id="cropYVal">0.00</strong></label>
+                  <input id="cropYOffset" type="range" min="-1" max="1" step="0.02" value="0" />
                 </div>
-              </div>
-              <div class="form-row inline-split">
-                <div>
-                  <label for="fxBannerStyle">Стиль подложки</label>
-                  <select id="fxBannerStyle">
-                    <option value="white_box" selected>Белая плашка</option>
-                    <option value="yellow_box">Жёлтая плашка</option>
-                    <option value="red_box">Красная плашка</option>
-                    <option value="cinema_glass">Тёмное стекло (Apple)</option>
-                    <option value="neon_glow">Неоновое свечение</option>
-                    <option value="clean_text">Прозрачный + обводка</option>
-                  </select>
-                </div>
-                <div class="inline-split" style="gap: 8px; margin-top: 18px;">
-                  <label class="checkbox-inline" style="margin:0;">
-                    <input id="fxBannerAutoFit" type="checkbox" checked />
-                    <span>Авто</span>
+                <div class="form-row inline-split">
+                  <label class="checkbox-inline">
+                    <input id="cropMirror" type="checkbox" />
+                    <span>Отразить (Mirror)</span>
                   </label>
-                  <label class="checkbox-inline" style="margin:0;">
-                    <input id="fxBannerUpper" type="checkbox" />
-                    <span>CAPS</span>
+                  <div class="segmented" id="cropFpsGroup">
+                    <button type="button" class="seg-btn active" data-val="30">30 FPS</button>
+                    <button type="button" class="seg-btn" data-val="60">60 FPS</button>
+                  </div>
+                </div>
+                <div class="upscale-4k-box">
+                  <label class="checkbox-inline">
+                    <input id="cropUpscale4k" type="checkbox" />
+                    <span>Апскейл 4K Ultra + строго 60 FPS</span>
                   </label>
-                  <label class="checkbox-inline" style="margin:0;">
-                    <input id="fxBannerShadow" type="checkbox" checked />
-                    <span>Тень</span>
-                  </label>
+                  <div class="upscale-4k-hint">
+                    Lanczos + CAS детализация + нативные 4K титры + GPU NVENC
+                  </div>
+                  <div id="upscaleSharpRow" class="form-row hidden" style="margin-top: 8px; margin-bottom: 0;">
+                    <label for="cropUpscaleSharp">Детализация 4K: <strong id="cropUpscaleSharpVal">0.35</strong></label>
+                    <input id="cropUpscaleSharp" type="range" min="0" max="1" step="0.05" value="0.35" />
+                  </div>
                 </div>
               </div>
-              <div class="fx-toggles-grid">
-                <div class="form-row">
-                  <label>Цвет текста</label>
-                  <input id="fxBannerColor" type="color" value="#FFFFFF" style="width:100%;height:32px;padding:2px;" />
-                </div>
-                <div class="form-row">
-                  <label>Цвет обводки</label>
-                  <input id="fxBannerStrokeColor" type="color" value="#000000" style="width:100%;height:32px;padding:2px;" />
-                </div>
-                <div class="form-row">
-                  <label>Обводка: <strong id="bannerStrokeWVal">4</strong>px</label>
-                  <input id="fxBannerStrokeW" type="range" min="0" max="14" step="1" value="4" />
-                </div>
-              </div>
-              <div class="fx-toggles-grid">
-                <div class="form-row">
-                  <label>Размер: <strong id="bannerSizeVal">44</strong>px</label>
-                  <input id="fxBannerSize" type="range" min="20" max="120" step="2" value="44" />
-                </div>
-                <div class="form-row">
-                  <label>Масштаб: <strong id="bannerScaleVal">100</strong>%</label>
-                  <input id="fxBannerScale" type="range" min="50" max="200" step="5" value="100" />
-                </div>
-                <div class="form-row">
-                  <label>Интервал: <strong id="bannerSpacingVal">0</strong>px</label>
-                  <input id="fxBannerSpacing" type="range" min="-2" max="24" step="1" value="0" />
-                </div>
-              </div>
-              <div class="fx-toggles-grid">
-                <div class="form-row">
-                  <label>Ширина: <strong id="bannerWidthVal">86</strong>%</label>
-                  <input id="fxBannerWidth" type="range" min="35" max="98" step="2" value="86" />
-                </div>
-                <div class="form-row">
-                  <label>Поворот: <strong id="bannerRotVal">0</strong>°</label>
-                  <input id="fxBannerRot" type="range" min="-45" max="45" step="1" value="0" />
-                </div>
-                <div class="form-row" style="display:flex;align-items:flex-end;">
-                  <button id="btnPreviewTextAnim" type="button" class="btn btn-xs btn-secondary" style="width:100%;">▶ Превью анимации</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="inspector-section">
-              <h4>Jump-cut (Удаление пауз)</h4>
-              <label class="checkbox-inline">
-                <input id="silenceEnabled" type="checkbox" />
-                <span>Вырезать тишину автоматически</span>
-              </label>
-              <div class="form-row">
-                <label for="silenceDb">Порог тишины: <strong id="silenceDbVal">-35</strong> dB</label>
-                <input id="silenceDb" type="range" min="-55" max="-18" step="1" value="-35" />
-              </div>
-              <div class="form-row">
-                <label for="silenceMinDur">Мин. длина паузы: <strong id="silenceMinDurVal">0.45</strong> сек</label>
-                <input id="silenceMinDur" type="range" min="0.2" max="1.5" step="0.05" value="0.45" />
-              </div>
-            </div>
-
-            <div class="inspector-section">
-              <h4>Аудио-микшер (Регулирование звука)</h4>
-              <div class="form-row">
-                <div class="inline-split">
-                  <label for="voiceVolume">Громкость оригинала: <strong id="voiceVolVal">100</strong>%</label>
-                  <button id="btnMuteVoice" class="btn btn-xs btn-ghost" type="button">🔇 Без звука</button>
-                </div>
-                <input id="voiceVolume" type="range" min="0" max="200" step="5" value="100" />
-              </div>
-              <div class="fx-toggles-grid" style="margin-bottom: 8px;">
-                <label class="checkbox-inline">
-                  <input id="audioLoudnorm" type="checkbox" checked />
-                  <span>Loudnorm -14 LUFS</span>
-                </label>
-                <label class="checkbox-inline">
-                  <input id="audioDenoise" type="checkbox" />
-                  <span>Шумоподавление</span>
-                </label>
-                <label class="checkbox-inline">
-                  <input id="audioDucking" type="checkbox" checked />
-                  <span>Приглушать музыку под голос</span>
-                </label>
-                <label class="checkbox-inline">
-                  <input id="audioMusicFade" type="checkbox" checked />
-                  <span>Fade музыки</span>
-                </label>
-              </div>
-              <div class="form-row">
-                <label for="musicFileInput">Фоновая музыка (опционально)</label>
-                <input id="musicFileInput" type="file" accept=".mp3,.wav,.m4a,.aac,.ogg" />
-                <span id="musicStatus" class="muted-small">Трек не выбран</span>
-              </div>
-              <div class="form-row">
-                <label for="musicVolume">Громкость музыки: <strong id="musicVolVal">12</strong>%</label>
-                <input id="musicVolume" type="range" min="0" max="100" step="1" value="12" />
-              </div>
-            </div>
-
-            <div class="inspector-section">
-              <h4>Библиотека виральных SFX (Офлайн)</h4>
-              <p class="hint-text">Поставьте ползунок в нужную секунду и добавьте звуковой акцент на таймлайн.</p>
-              <div id="sfxCatalogList" class="sfx-catalog-list"></div>
-              <div id="sfxMarkersList" class="sfx-markers-list"></div>
-            </div>
+            </details>
           </div>
 
-          <!-- Tab 3: Deep Offline Hook & Retention Analyzer -->
+          <!-- TAB 2: COLOR, OPTICS & MOTION FX -->
+          <div id="tabFx" class="tab-content">
+            <details class="inspector-acc" open>
+              <summary>
+                <span>Цветокоррекция Lumetri &amp; LUT</span>
+                <button type="button" class="btn-reset-sec" data-reset-section="lumetri" title="Сбросить цвет">↺</button>
+              </summary>
+              <div class="acc-body">
+                <div class="form-row">
+                  <label for="lumetriPreset">Пресет Lumetri</label>
+                  <select id="lumetriPreset">
+                    <option value="none" selected>Ручная / По умолчанию</option>
+                    <option value="crisp_clean">Crisp Clean</option>
+                    <option value="moody_dark">Moody Dark</option>
+                    <option value="teal_orange">Teal &amp; Orange</option>
+                    <option value="warm_film">Warm Film</option>
+                  </select>
+                </div>
+                <div class="fx-toggles-grid">
+                  <div class="form-row">
+                    <label>Экспозиция: <strong id="lumExpVal">0.00</strong></label>
+                    <input id="lumetriExposure" type="range" min="-0.3" max="0.3" step="0.02" value="0" />
+                  </div>
+                  <div class="form-row">
+                    <label>Контраст: <strong id="lumConVal">1.00</strong></label>
+                    <input id="lumetriContrast" type="range" min="0.7" max="1.5" step="0.02" value="1" />
+                  </div>
+                  <div class="form-row">
+                    <label>Насыщенность: <strong id="lumSatVal">1.00</strong></label>
+                    <input id="lumetriSaturation" type="range" min="0" max="1.8" step="0.02" value="1" />
+                  </div>
+                  <div class="form-row">
+                    <label>Температура: <strong id="lumTempVal">0.00</strong></label>
+                    <input id="lumetriTemp" type="range" min="-0.25" max="0.25" step="0.01" value="0" />
+                  </div>
+                  <div class="form-row">
+                    <label>Резкость: <strong id="lumSharpVal">0.00</strong></label>
+                    <input id="lumetriSharp" type="range" min="0" max="1" step="0.05" value="0" />
+                  </div>
+                  <div class="form-row">
+                    <label>Виньетка: <strong id="lumVigVal">0.00</strong></label>
+                    <input id="lumetriVig" type="range" min="0" max="0.5" step="0.02" value="0" />
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label for="fxCapcutFilter">Фильтр CapCut</label>
+                  <select id="fxCapcutFilter">
+                    <option value="none" selected>Без фильтра</option>
+                    <option value="warm_sunset">Warm Sunset (тёплый)</option>
+                    <option value="cold_ice">Cold Ice (холодный)</option>
+                    <option value="bw_noir">B&amp;W Noir (чёрно-белый)</option>
+                    <option value="vhs_rgb">VHS / RGB Split</option>
+                    <option value="film_grain">Кино-зерно (Film Grain)</option>
+                  </select>
+                </div>
+                <div class="form-row" style="margin-bottom:0;">
+                  <label for="lutFileInput">3D LUT (.cube файл, опционально)</label>
+                  <input id="lutFileInput" type="file" accept=".cube" />
+                  <span id="lutStatus" class="muted-small">LUT не загружен</span>
+                </div>
+              </div>
+            </details>
+
+            <details class="inspector-acc" open>
+              <summary>
+                <span>Кино-оптика и Motion (Premiere / AE)</span>
+                <button type="button" class="btn-reset-sec" data-reset-section="optics" title="Сбросить оптику">↺</button>
+              </summary>
+              <div class="acc-body">
+                <div class="form-row">
+                  <label for="fxPreset">Базовый профиль</label>
+                  <select id="fxPreset">
+                    <option value="pro_reels" selected>Reels / Shorts Pro (по умолчанию)</option>
+                    <option value="gaming_punch">Gaming Punch (контраст и цвет)</option>
+                    <option value="cinema">Cinema (Teal &amp; Orange)</option>
+                    <option value="clean">Без эффектов (Clean)</option>
+                  </select>
+                </div>
+                <div class="fx-toggles-grid">
+                  <label class="checkbox-inline"><input id="fxColorGrade" type="checkbox" checked /><span>Авто-цвет</span></label>
+                  <label class="checkbox-inline"><input id="fxMotionZoom" type="checkbox" checked /><span>Плавный зум</span></label>
+                  <label class="checkbox-inline"><input id="fxSmartZoom" type="checkbox" /><span>Оживить кадр (Punch-In)</span></label>
+                  <label class="checkbox-inline"><input id="fxSharpen" type="checkbox" checked /><span>Резкость (CAS)</span></label>
+                  <label class="checkbox-inline"><input id="fxVignette" type="checkbox" /><span>Виньетка</span></label>
+                  <label class="checkbox-inline"><input id="fxFades" type="checkbox" checked /><span>Fade In / Out</span></label>
+                  <label class="checkbox-inline"><input id="fxBlurBorder" type="checkbox" checked /><span>Рамка в Blur</span></label>
+                  <label class="checkbox-inline"><input id="fxOpticalFlow" type="checkbox" /><span>Optical Flow Slow-Mo</span></label>
+                </div>
+                <div class="form-row" style="margin-top:8px;">
+                  <label>Скорость клипа: <strong id="fxSpeedVal">1.00</strong>x</label>
+                  <div class="segmented" id="fxSpeedGroup">
+                    <button type="button" class="seg-btn" data-val="0.5">0.5x</button>
+                    <button type="button" class="seg-btn" data-val="0.75">0.75x</button>
+                    <button type="button" class="seg-btn active" data-val="1">1x</button>
+                    <button type="button" class="seg-btn" data-val="1.25">1.25x</button>
+                    <button type="button" class="seg-btn" data-val="1.5">1.5x</button>
+                    <button type="button" class="seg-btn" data-val="2">2x</button>
+                  </div>
+                </div>
+                <div class="form-row inline-split">
+                  <div>
+                    <label for="fxSpeedRamp">Speed Ramp</label>
+                    <select id="fxSpeedRamp">
+                      <option value="none" selected>Ровная скорость</option>
+                      <option value="fast_in">Быстрый влёт (1.75x → 1x)</option>
+                      <option value="hero_slowmo">Слоумо акцент (1x → 0.6x → 1x)</option>
+                      <option value="ramp_out">Ускорение финала (1x → 1.75x)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="fxHookVfx">Хук-эффект старта</label>
+                    <select id="fxHookVfx">
+                      <option value="none" selected>Без эффекта</option>
+                      <option value="camera_shake">Camera Shake (тряска)</option>
+                      <option value="white_flash">White Flash (вспышка)</option>
+                      <option value="glitch_rgb">RGB Glitch (сбой)</option>
+                      <option value="zoom_blur">Zoom Blur (размытие)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="fx-toggles-grid" style="margin-top: 6px;">
+                  <div class="form-row">
+                    <label>Bloom: <strong id="bloomVal">0</strong>%</label>
+                    <input id="fxBloom" type="range" min="0" max="100" step="5" value="0" />
+                  </div>
+                  <div class="form-row">
+                    <label>35mm Grain: <strong id="grainVal">0</strong>%</label>
+                    <input id="fxGrain" type="range" min="0" max="100" step="5" value="0" />
+                  </div>
+                  <div class="form-row">
+                    <label>RGB Сдвиг: <strong id="chromaVal">0</strong>%</label>
+                    <input id="fxChroma" type="range" min="0" max="100" step="5" value="0" />
+                  </div>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <!-- TAB 3: TEXT, TYPOGRAPHY & SUBTITLES -->
+          <div id="tabText" class="tab-content">
+            <details class="inspector-acc" open>
+              <summary>
+                <span>Текст, шрифты и анимации (CapCut)</span>
+                <button type="button" class="btn-reset-sec" data-reset-section="banner" title="Сбросить текст">↺</button>
+              </summary>
+              <div class="acc-body">
+                <div class="form-row">
+                  <label for="fxBannerText">Текст / титр поверх видео (перетаскивается на плеере)</label>
+                  <textarea id="fxBannerText" rows="2" placeholder="Любой текст или киношный титр..."></textarea>
+                </div>
+                <div class="form-row inline-split">
+                  <div>
+                    <label for="fxBannerFont">Шрифт текста</label>
+                    <select id="fxBannerFont">
+                      <option value="Montserrat ExtraBold" selected>Montserrat ExtraBold (CapCut)</option>
+                      <option value="Impact">Impact (Жирный плакатный)</option>
+                      <option value="Arial Black">Arial Black (Широкий)</option>
+                      <option value="Segoe UI">Segoe UI Bold (Apple)</option>
+                      <option value="Georgia">Georgia (Кино / Антиква)</option>
+                      <option value="Times New Roman">Times New Roman (Эпик)</option>
+                      <option value="Consolas">Consolas (Код / Техно)</option>
+                      <option value="Trebuchet MS">Trebuchet MS (Трейлер)</option>
+                      <option value="Bahnschrift">Bahnschrift (Строгий)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="fxBannerAnim">Анимация появления</label>
+                    <select id="fxBannerAnim">
+                      <option value="fade_zoom" selected>Кино Fade + Zoom</option>
+                      <option value="typewriter">Буква за буквой (Typewriter)</option>
+                      <option value="pop_in">Pop / Пружина (CapCut)</option>
+                      <option value="slide_up">Выезд снизу (Slide Up)</option>
+                      <option value="glitch_in">Glitch Появление</option>
+                      <option value="cinema_tracking">Разлёт букв (Cinema)</option>
+                      <option value="none">Без анимации</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="form-row inline-split">
+                  <div>
+                    <label for="fxBannerStyle">Стиль подложки</label>
+                    <select id="fxBannerStyle">
+                      <option value="white_box" selected>Белая плашка</option>
+                      <option value="yellow_box">Жёлтая плашка</option>
+                      <option value="red_box">Красная плашка</option>
+                      <option value="cinema_glass">Тёмное стекло (Apple)</option>
+                      <option value="neon_glow">Неоновое свечение</option>
+                      <option value="clean_text">Прозрачный + обводка</option>
+                    </select>
+                  </div>
+                  <div class="inline-split" style="gap: 8px; margin-top: 18px;">
+                    <label class="checkbox-inline" style="margin:0;"><input id="fxBannerAutoFit" type="checkbox" checked /><span>Авто</span></label>
+                    <label class="checkbox-inline" style="margin:0;"><input id="fxBannerUpper" type="checkbox" /><span>CAPS</span></label>
+                    <label class="checkbox-inline" style="margin:0;"><input id="fxBannerShadow" type="checkbox" checked /><span>Тень</span></label>
+                  </div>
+                </div>
+                <div class="fx-toggles-grid">
+                  <div class="form-row">
+                    <label>Цвет текста</label>
+                    <input id="fxBannerColor" type="color" value="#FFFFFF" style="width:100%;height:32px;padding:2px;" />
+                  </div>
+                  <div class="form-row">
+                    <label>Обводка</label>
+                    <input id="fxBannerStrokeColor" type="color" value="#000000" style="width:100%;height:32px;padding:2px;" />
+                  </div>
+                  <div class="form-row">
+                    <label>Толщ.: <strong id="bannerStrokeWVal">4</strong>px</label>
+                    <input id="fxBannerStrokeW" type="range" min="0" max="14" step="1" value="4" />
+                  </div>
+                </div>
+                <div class="fx-toggles-grid">
+                  <div class="form-row">
+                    <label>Размер: <strong id="bannerSizeVal">44</strong>px</label>
+                    <input id="fxBannerSize" type="range" min="20" max="120" step="2" value="44" />
+                  </div>
+                  <div class="form-row">
+                    <label>Масштаб: <strong id="bannerScaleVal">100</strong>%</label>
+                    <input id="fxBannerScale" type="range" min="50" max="200" step="5" value="100" />
+                  </div>
+                  <div class="form-row">
+                    <label>Интервал: <strong id="bannerSpacingVal">0</strong>px</label>
+                    <input id="fxBannerSpacing" type="range" min="-2" max="24" step="1" value="0" />
+                  </div>
+                </div>
+                <div class="fx-toggles-grid">
+                  <div class="form-row">
+                    <label>Ширина: <strong id="bannerWidthVal">86</strong>%</label>
+                    <input id="fxBannerWidth" type="range" min="35" max="98" step="2" value="86" />
+                  </div>
+                  <div class="form-row">
+                    <label>Поворот: <strong id="bannerRotVal">0</strong>°</label>
+                    <input id="fxBannerRot" type="range" min="-45" max="45" step="1" value="0" />
+                  </div>
+                  <div class="form-row" style="display:flex;align-items:flex-end;">
+                    <button id="btnPreviewTextAnim" type="button" class="btn btn-xs btn-secondary" style="width:100%;">▶ Превью</button>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <details class="inspector-acc" open>
+              <summary><span>Стиль субтитров (Whisper / Karaoke)</span></summary>
+              <div class="acc-body">
+                <div class="form-row">
+                  <label for="subViralPreset">Пресет субтитров</label>
+                  <select id="subViralPreset">
+                    <option value="default" selected>Стандартный CapCut</option>
+                    <option value="hormozi">Hormozi (крупный жёлто-зелёный)</option>
+                    <option value="mrbeast">MrBeast (жирный Impact + контур)</option>
+                    <option value="neon_glow">Neon Glow (неоновое свечение)</option>
+                    <option value="pop_bounce">Pop / Bounce (пружина)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label for="subFont">Шрифт</label>
+                  <select id="subFont">
+                    <option value="Montserrat ExtraBold" selected>Montserrat ExtraBold (TikTok / CapCut)</option>
+                    <option value="Impact">Impact (MrBeast / Жирный)</option>
+                    <option value="Arial Black">Arial Black (Широкий)</option>
+                    <option value="Segoe UI">Segoe UI Bold (Apple / Чистый)</option>
+                    <option value="Georgia">Georgia (Кино / Антиква)</option>
+                    <option value="Times New Roman">Times New Roman (Классика)</option>
+                    <option value="Consolas">Consolas (Техно / Моно)</option>
+                    <option value="Trebuchet MS">Trebuchet MS (Трейлерный)</option>
+                    <option value="Bahnschrift">Bahnschrift (Индустриальный)</option>
+                  </select>
+                </div>
+                <div class="form-row inline-split">
+                  <div>
+                    <label for="subTextAnim">Анимация текста</label>
+                    <select id="subTextAnim">
+                      <option value="pop" selected>Pop / Bounce</option>
+                      <option value="typewriter">Буква за буквой (Typewriter)</option>
+                      <option value="fade_up">Плавное появление</option>
+                      <option value="none">Без анимации</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="subSpacing">Интервал: <strong id="subSpacingVal">0</strong></label>
+                    <input id="subSpacing" type="range" min="-2" max="16" step="1" value="0" />
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label for="subSize">Размер шрифта: <strong id="subSizeVal">68</strong> px</label>
+                  <input id="subSize" type="range" min="20" max="160" step="2" value="68" />
+                </div>
+                <div class="form-row inline-split">
+                  <div>
+                    <label for="subBoxWidth">Ширина: <strong id="subBoxWVal">86</strong>%</label>
+                    <input id="subBoxWidth" type="range" min="35" max="98" step="2" value="86" />
+                  </div>
+                  <div>
+                    <label for="subRotation">Поворот: <strong id="subRotVal">0</strong>°</label>
+                    <input id="subRot" type="range" min="-45" max="45" step="1" value="0" />
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label>Положение (или перетащите мышкой на плеере)</label>
+                  <div class="segmented" id="subPosGroup">
+                    <button type="button" class="seg-btn active" data-val="bottom">Низ</button>
+                    <button type="button" class="seg-btn" data-val="center">Центр</button>
+                    <button type="button" class="seg-btn" data-val="top">Верх</button>
+                    <button type="button" class="seg-btn" data-val="custom">Свободно</button>
+                  </div>
+                </div>
+                <div class="form-row inline-split">
+                  <div>
+                    <label for="subScope">Применить позицию</label>
+                    <select id="subScope">
+                      <option value="all" selected>Ко всем субтитрам клипа</option>
+                      <option value="segment">Только к текущему сегменту</option>
+                    </select>
+                  </div>
+                  <label class="checkbox-inline" style="margin-top: 20px;">
+                    <input id="subAutoEmoji" type="checkbox" />
+                    <span>Авто-эмодзи</span>
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>Цвет подсветки активного слова</label>
+                  <div class="color-swatches" id="subColorGroup">
+                    <button type="button" class="swatch swatch-yellow active" data-val="yellow" title="Жёлтый"></button>
+                    <button type="button" class="swatch swatch-red" data-val="red" title="Красный"></button>
+                    <button type="button" class="swatch swatch-green" data-val="green" title="Зелёный"></button>
+                    <button type="button" class="swatch swatch-white" data-val="white" title="Белый"></button>
+                  </div>
+                </div>
+                <div class="form-row inline-split">
+                  <div>
+                    <label for="subGroupSize">Слов на экране</label>
+                    <select id="subGroupSize">
+                      <option value="2">2 слова</option>
+                      <option value="3" selected>3 слова</option>
+                      <option value="4">4 слова</option>
+                      <option value="5">5 слов</option>
+                      <option value="6">6 слов</option>
+                    </select>
+                  </div>
+                  <label class="checkbox-inline" style="margin-top: 20px;">
+                    <input id="subPopAnim" type="checkbox" checked />
+                    <span>Pop-анимация</span>
+                  </label>
+                </div>
+                <label class="checkbox-inline">
+                  <input id="subAutoFit" type="checkbox" checked />
+                  <span>Авто-подгонка шрифта по ширине</span>
+                </label>
+              </div>
+            </details>
+
+            <details class="inspector-acc" open>
+              <summary><span>Редактор слов и таймкодов</span></summary>
+              <div class="acc-body">
+                <div class="sub-toolbar">
+                  <label class="checkbox-inline">
+                    <input id="chkRenderSubtitles" type="checkbox" checked />
+                    <span>Вшивать субтитры</span>
+                  </label>
+                  <span id="wordsCountLabel" class="muted-small">0 слов в клипе</span>
+                  <label class="checkbox-inline muted-small">
+                    <input id="chkShowAllWords" type="checkbox" />
+                    <span>Все</span>
+                  </label>
+                </div>
+                <div id="noWordsBox" class="no-words-box hidden">
+                  <p class="hint-text">Субтитры сейчас не распознаны (плагин Whisper не использовался). Если нужны субтитры, можно распознать речь сейчас:</p>
+                  <button id="btnRunWhisperNow" class="btn btn-sm btn-secondary" type="button">Распознать речь (Whisper)</button>
+                  <span id="studioWhisperStatus" class="muted-small"></span>
+                </div>
+                <p id="wordsEditorHint" class="hint-text">Нажмите на таймкод для перехода. Правьте опечатки прямо здесь.</p>
+                <div id="wordsEditor" class="words-editor"></div>
+              </div>
+            </details>
+          </div>
+
+          <!-- TAB 4: PRO AUDIO MASTERING STUDIO -->
+          <div id="tabAudio" class="tab-content">
+            <details class="inspector-acc" open>
+              <summary>
+                <span>Мастеринг голоса и Лимитер</span>
+                <button type="button" class="btn-reset-sec" data-reset-section="audio" title="Сбросить звук">↺</button>
+              </summary>
+              <div class="acc-body">
+                <div class="form-row">
+                  <label for="audioPreset">Пресет звучания (1 клик)</label>
+                  <select id="audioPreset">
+                    <option value="youtube_clear" selected>Чёткий YouTube / TikTok (яркость речи)</option>
+                    <option value="podcast_warm">Подкаст / Бархат (тёплый дикторский)</option>
+                    <option value="gaming_stream">Стрим / Гейминг (анти-крик + чистота)</option>
+                    <option value="cinema_trailer">Кино-трейлер (плотный бас и объём)</option>
+                    <option value="custom">Ручная настройка (Custom)</option>
+                  </select>
+                </div>
+
+                <div class="form-row">
+                  <div class="inline-split">
+                    <label for="voiceVolume">Громкость оригинала: <strong id="voiceVolVal">100</strong>%</label>
+                    <button id="btnMuteVoice" class="btn btn-xs btn-ghost" type="button">Без звука</button>
+                  </div>
+                  <input id="voiceVolume" type="range" min="0" max="200" step="5" value="100" />
+                </div>
+
+                <!-- Brickwall Limiter Box -->
+                <div class="master-rack-box">
+                  <label class="checkbox-inline" style="margin-bottom:6px;">
+                    <input id="audioLimiter" type="checkbox" checked />
+                    <span>Brickwall True-Peak Лимитер (защита от перегруза)</span>
+                  </label>
+                  <div id="limiterControls" class="form-row inline-split" style="margin-bottom:0;">
+                    <div>
+                      <label for="limiterCeiling">Потолок: <strong id="limiterCeilingVal">-1.0</strong> dB</label>
+                      <input id="limiterCeiling" type="range" min="-6.0" max="-0.1" step="0.1" value="-1.0" />
+                    </div>
+                    <div>
+                      <label for="limiterRelease">Release: <strong id="limiterReleaseVal">60</strong> ms</label>
+                      <input id="limiterRelease" type="range" min="10" max="300" step="10" value="60" />
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Compressor & De-Esser & Warmth -->
+                <div class="form-row" style="margin-top:8px;">
+                  <label>Компрессор речи (выравнивание тихих/громких фраз)</label>
+                  <div class="segmented" id="compressorModeGroup">
+                    <button type="button" class="seg-btn" data-val="off">Выкл</button>
+                    <button type="button" class="seg-btn active" data-val="soft">Мягкий</button>
+                    <button type="button" class="seg-btn" data-val="punchy">Плотный</button>
+                    <button type="button" class="seg-btn" data-val="broadcast">Радио</button>
+                  </div>
+                </div>
+
+                <div class="fx-toggles-grid">
+                  <div class="form-row">
+                    <label for="eqBass">Низ (110Hz): <strong id="eqBassVal">0.0</strong> dB</label>
+                    <input id="eqBass" type="range" min="-8" max="8" step="0.5" value="0" />
+                  </div>
+                  <div class="form-row">
+                    <label for="eqMid">Бубнёж (350Hz): <strong id="eqMidVal">0.0</strong> dB</label>
+                    <input id="eqMid" type="range" min="-8" max="8" step="0.5" value="0" />
+                  </div>
+                  <div class="form-row">
+                    <label for="eqPresence">Ясность (3.5kHz): <strong id="eqPresenceVal">0.0</strong> dB</label>
+                    <input id="eqPresence" type="range" min="-8" max="8" step="0.5" value="0" />
+                  </div>
+                </div>
+
+                <div class="form-row inline-split">
+                  <div>
+                    <label for="audioDeesser">De-Esser (убрать «С/Ш»): <strong id="deesserVal">25</strong>%</label>
+                    <input id="audioDeesser" type="range" min="0" max="100" step="5" value="25" />
+                  </div>
+                  <div>
+                    <label for="audioWarmth">Тёплая сатурация: <strong id="warmthVal">0</strong>%</label>
+                    <input id="audioWarmth" type="range" min="0" max="100" step="5" value="0" />
+                  </div>
+                </div>
+
+                <div class="form-row inline-split" style="align-items:center;">
+                  <label class="checkbox-inline" style="margin:0;">
+                    <input id="audioNoiseGate" type="checkbox" />
+                    <span>Noise Gate (тишина в паузах)</span>
+                  </label>
+                  <div id="noiseGateRow" class="hidden" style="flex:1;">
+                    <label for="noiseGateDb">Порог: <strong id="noiseGateDbVal">-42</strong> dB</label>
+                    <input id="noiseGateDb" type="range" min="-65" max="-20" step="1" value="-42" />
+                  </div>
+                </div>
+
+                <div class="fx-toggles-grid" style="margin-top:8px;">
+                  <label class="checkbox-inline"><input id="fxVoiceEnhance" type="checkbox" checked /><span>High-Pass 80Hz</span></label>
+                  <label class="checkbox-inline"><input id="audioLoudnorm" type="checkbox" checked /><span>Loudnorm -14 LUFS</span></label>
+                  <label class="checkbox-inline"><input id="audioDenoise" type="checkbox" /><span>Шумодав ПК</span></label>
+                  <label class="checkbox-inline"><input id="audioDucking" type="checkbox" checked /><span>Ducking музыки</span></label>
+                  <label class="checkbox-inline"><input id="audioMusicFade" type="checkbox" checked /><span>Fade музыки</span></label>
+                </div>
+              </div>
+            </details>
+
+            <details class="inspector-acc" open>
+              <summary><span>Фоновая музыка и Стерео</span></summary>
+              <div class="acc-body">
+                <div class="form-row">
+                  <label for="musicFileInput">Фоновая музыка (опционально)</label>
+                  <input id="musicFileInput" type="file" accept=".mp3,.wav,.m4a,.aac,.ogg" />
+                  <span id="musicStatus" class="muted-small">Трек не выбран</span>
+                </div>
+                <div class="form-row inline-split">
+                  <div>
+                    <label for="musicVolume">Громкость музыки: <strong id="musicVolVal">12</strong>%</label>
+                    <input id="musicVolume" type="range" min="0" max="100" step="1" value="12" />
+                  </div>
+                  <div>
+                    <label for="musicStereoWidth">Стерео-ширина: <strong id="musicStereoVal">1.00</strong>x</label>
+                    <input id="musicStereoWidth" type="range" min="0.5" max="2.0" step="0.05" value="1.0" />
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <details class="inspector-acc">
+              <summary><span>Jump-cut (Удаление пауз)</span></summary>
+              <div class="acc-body">
+                <label class="checkbox-inline" style="margin-bottom:6px;">
+                  <input id="silenceEnabled" type="checkbox" />
+                  <span>Вырезать тишину автоматически</span>
+                </label>
+                <div class="form-row inline-split" style="margin-bottom:0;">
+                  <div>
+                    <label for="silenceDb">Порог: <strong id="silenceDbVal">-35</strong> dB</label>
+                    <input id="silenceDb" type="range" min="-55" max="-18" step="1" value="-35" />
+                  </div>
+                  <div>
+                    <label for="silenceMinDur">Пауза &gt;: <strong id="silenceMinDurVal">0.45</strong>с</label>
+                    <input id="silenceMinDur" type="range" min="0.2" max="1.5" step="0.05" value="0.45" />
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <details class="inspector-acc">
+              <summary><span>Библиотека SFX (Офлайн)</span></summary>
+              <div class="acc-body">
+                <p class="hint-text">Поставьте ползунок в нужную секунду и добавьте звуковой акцент на таймлайн.</p>
+                <div id="sfxCatalogList" class="sfx-catalog-list"></div>
+                <div id="sfxMarkersList" class="sfx-markers-list"></div>
+              </div>
+            </details>
+          </div>
+
+          <!-- TAB 5: HOOK & RETENTION AUDIT -->
           <div id="tabAnalyze" class="tab-content">
             <div class="inspector-section">
               <div class="card-head-toggle">
                 <h4>Аудит хука и удержания</h4>
-                <button id="btnAnalyzeHook" class="btn btn-primary btn-sm" type="button">🔍 Анализировать</button>
+                <button id="btnAnalyzeHook" class="btn btn-primary btn-sm" type="button">Анализировать</button>
               </div>
               <p class="hint-text">100% офлайн-проверка первых 3–5 сек: аудио-всплеск, паузы, лицо и движение (OpenCV), триггеры текста.</p>
               <div id="hookResultsBox" class="hook-results hidden">
@@ -896,8 +1065,9 @@
       <!-- Bottom Export Bar -->
       <footer class="export-bar">
         <div class="export-left">
-          <button id="btnRenderClips" class="btn btn-primary btn-lg">
-            ⚡ Сгенерировать клипы
+          <button id="btnRenderClips" class="btn btn-primary btn-lg btn-with-icon">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <span>Сгенерировать клипы</span>
           </button>
           <div id="renderProgressBox" class="export-progress hidden">
             <div class="progress-track">
@@ -909,10 +1079,51 @@
 
         <div id="outputsArea" class="outputs-area hidden">
           <div id="outputsList" class="outputs-chips"></div>
-          <button id="btnOpenOutputBottom" class="btn btn-secondary btn-sm">📁 Открыть папку</button>
+          <button id="btnOpenOutputBottom" class="btn btn-secondary btn-sm btn-with-icon">
+            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            <span>Открыть папку</span>
+          </button>
         </div>
       </footer>
     </main>
+  </div>
+
+  <!-- Apple Toast Notification Stack -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <!-- Saved User Presets Modal -->
+  <div id="presetsModal" class="sc-modal-backdrop hidden">
+    <div class="sc-modal">
+      <div class="sc-modal-head">
+        <h3>Мои пресеты (Стиль + Звук + Текст)</h3>
+        <button id="btnClosePresets" class="btn btn-xs btn-ghost" type="button">✕</button>
+      </div>
+      <div class="form-row inline-split" style="margin-bottom:12px;">
+        <input id="newPresetName" type="text" placeholder="Название (напр. Мой стиль 4K)" />
+        <button id="btnSaveUserPreset" class="btn btn-sm btn-primary" type="button">Сохранить текущие</button>
+      </div>
+      <div id="userPresetsList" class="user-presets-list"></div>
+    </div>
+  </div>
+
+  <!-- Hotkeys Help Modal -->
+  <div id="hotkeysModal" class="sc-modal-backdrop hidden">
+    <div class="sc-modal">
+      <div class="sc-modal-head">
+        <h3>Горячие клавиши студии</h3>
+        <button id="btnCloseHotkeys" class="btn btn-xs btn-ghost" type="button">✕</button>
+      </div>
+      <div class="hotkeys-grid">
+        <div><kbd>Space</kbd></div><div>Пауза / Воспроизведение</div>
+        <div><kbd>←</kbd> / <kbd>→</kbd></div><div>Покадрово (±1 кадр)</div>
+        <div><kbd>Shift</kbd> + <kbd>←</kbd> / <kbd>→</kbd></div><div>Перемотка на ±1 сек</div>
+        <div><kbd>J</kbd> / <kbd>K</kbd> / <kbd>L</kbd></div><div>Premiere перемотка (-2с / стоп / +2с)</div>
+        <div><kbd>C</kbd></div><div>Разрезать клип по ползунку</div>
+        <div><kbd>B</kbd></div><div>До / После (Bypass эффектов и EQ)</div>
+        <div><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd></div><div>Отменить / Повторить</div>
+        <div><kbd>Двойной клик</kbd></div><div>Сбросить любой ползунок в стандарт</div>
+      </div>
+    </div>
   </div>
 
   <script type="module" src="/static/js/app.js"></script>

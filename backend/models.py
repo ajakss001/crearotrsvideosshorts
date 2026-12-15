@@ -105,8 +105,9 @@ class SilenceSettings(BaseModel):
 
 
 class AudioSettings(BaseModel):
-    """Full CapCut-style audio mixer settings."""
+    """Full CapCut + Pro Mastering Studio audio mixer settings."""
 
+    audio_preset: Literal["custom", "podcast_warm", "youtube_clear", "gaming_stream", "cinema_trailer"] = "youtube_clear"
     loudnorm: bool = True
     voice_volume: float = Field(default=1.0, ge=0.0, le=2.0)
     denoise: bool = False
@@ -114,6 +115,18 @@ class AudioSettings(BaseModel):
     music_fade: bool = True
     music_id: Optional[str] = None
     music_volume: float = Field(default=0.12, ge=0.0, le=1.0)
+    music_stereo_width: float = Field(default=1.0, ge=0.5, le=2.0)
+    limiter_enabled: bool = True
+    limiter_ceiling_db: float = Field(default=-1.0, ge=-6.0, le=-0.1)
+    limiter_release_ms: int = Field(default=60, ge=10, le=300)
+    compressor_mode: Literal["off", "soft", "punchy", "broadcast"] = "soft"
+    noise_gate_enabled: bool = False
+    noise_gate_db: float = Field(default=-42.0, ge=-65.0, le=-20.0)
+    deesser_amount: float = Field(default=0.25, ge=0.0, le=1.0)
+    eq_bass_db: float = Field(default=0.0, ge=-8.0, le=8.0)
+    eq_mid_db: float = Field(default=0.0, ge=-8.0, le=8.0)
+    eq_presence_db: float = Field(default=0.0, ge=-8.0, le=8.0)
+    warmth: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
 class LLMSettings(BaseModel):

@@ -76,6 +76,7 @@ const state = {
     min_duration: 0.45,
   },
   audio: {
+    audio_preset: 'youtube_clear',
     loudnorm: true,
     voice_volume: 1.0,
     denoise: false,
@@ -83,6 +84,18 @@ const state = {
     music_fade: true,
     music_id: null,
     music_volume: 0.12,
+    music_stereo_width: 1.0,
+    limiter_enabled: true,
+    limiter_ceiling_db: -1.0,
+    limiter_release_ms: 60,
+    compressor_mode: 'soft',
+    noise_gate_enabled: false,
+    noise_gate_db: -42.0,
+    deesser_amount: 0.25,
+    eq_bass_db: 0.0,
+    eq_mid_db: 0.0,
+    eq_presence_db: 0.0,
+    warmth: 0.0,
   },
   effects: {
     preset: 'pro_reels',
@@ -144,6 +157,18 @@ const state = {
 };
 
 const history = { past: [], future: [] };
+
+function showToast(message, kind = 'info') {
+  const container = $('toastContainer');
+  if (!container) return;
+  const item = document.createElement('div');
+  item.className = `toast-item ${kind === 'error' ? 'error' : ''}`;
+  item.textContent = message;
+  container.appendChild(item);
+  setTimeout(() => {
+    item.remove();
+  }, 3200);
+}
 
 function cloneSnapshot() {
   return JSON.parse(
@@ -450,6 +475,40 @@ function syncInspectorFromState() {
   $('lumetriVig').value = String(lum.vignette_strength);
   $('lumVigVal').textContent = lum.vignette_strength.toFixed(2);
 
+  // Sync Pro Audio Studio
+  const au = state.audio;
+  $('audioPreset').value = au.audio_preset || 'youtube_clear';
+  $('audioLimiter').checked = au.limiter_enabled !== false;
+  $('limiterControls').classList.toggle('hidden', !au.limiter_enabled);
+  $('limiterCeiling').value = String(au.limiter_ceiling_db ?? -1.0);
+  $('limiterCeilingVal').textContent = Number(au.limiter_ceiling_db ?? -1.0).toFixed(1);
+  $('limiterRelease').value = String(au.limiter_release_ms ?? 60);
+  $('limiterReleaseVal').textContent = String(au.limiter_release_ms ?? 60);
+  document.querySelectorAll('#compressorModeGroup .seg-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.val === (au.compressor_mode || 'soft'));
+  });
+  $('eqBass').value = String(au.eq_bass_db ?? 0);
+  $('eqBassVal').textContent = Number(au.eq_bass_db ?? 0).toFixed(1);
+  $('eqMid').value = String(au.eq_mid_db ?? 0);
+  $('eqMidVal').textContent = Number(au.eq_mid_db ?? 0).toFixed(1);
+  $('eqPresence').value = String(au.eq_presence_db ?? 0);
+  $('eqPresenceVal').textContent = Number(au.eq_presence_db ?? 0).toFixed(1);
+  $('audioDeesser').value = String(Math.round((au.deesser_amount ?? 0.25) * 100));
+  $('deesserVal').textContent = String(Math.round((au.deesser_amount ?? 0.25) * 100));
+  $('audioWarmth').value = String(Math.round((au.warmth ?? 0) * 100));
+  $('warmthVal').textContent = String(Math.round((au.warmth ?? 0) * 100));
+  $('audioNoiseGate').checked = Boolean(au.noise_gate_enabled);
+  $('noiseGateRow').classList.toggle('hidden', !au.noise_gate_enabled);
+  $('noiseGateDb').value = String(au.noise_gate_db ?? -42);
+  $('noiseGateDbVal').textContent = String(au.noise_gate_db ?? -42);
+  $('musicStereoWidth').value = String(au.music_stereo_width ?? 1.0);
+  $('musicStereoVal').textContent = Number(au.music_stereo_width ?? 1.0).toFixed(2);
+  $('audioLoudnorm').checked = Boolean(au.loudnorm);
+  $('audioDenoise').checked = Boolean(au.denoise);
+  $('audioDucking').checked = Boolean(au.ducking);
+  $('audioMusicFade').checked = Boolean(au.music_fade);
+  player.applyAudioSettings();
+
   const panMode = ['center', 'zoom_pan', 'split_top'].includes(state.crop.mode);
   $('xOffsetRow').classList.toggle('hidden', !panMode);
   $('yOffsetRow').classList.toggle('hidden', !panMode);
@@ -651,6 +710,8 @@ async function openStudio() {
   $('screenUpload').classList.add('hidden');
   $('screenStudio').classList.remove('hidden');
   $('btnNewProject').classList.remove('hidden');
+  $('btnPresetsMenu')?.classList.remove('hidden');
+  $('btnExportTop')?.classList.remove('hidden');
 
   player.loadSource(state.project.media_url);
   layoutEditor.loadSource(state.project.media_url);
@@ -711,13 +772,41 @@ function selectClip(clipId, skipSeek = false) {
   }
 }
 
+let _dragClipIdx = null;
+
 function renderClipsList() {
   const listEl = $('clipsList');
   listEl.innerHTML = '';
 
-  for (const clip of state.clips) {
+  state.clips.forEach((clip, idx) => {
     const card = document.createElement('div');
     card.className = `clip-card ${clip.id === state.activeClipId ? 'active' : ''}`;
+    card.draggable = true;
+    card.addEventListener('dragstart', () => {
+      _dragClipIdx = idx;
+      card.classList.add('dragging');
+    });
+    card.addEventListener('dragend', () => {
+      _dragClipIdx = null;
+      card.classList.remove('dragging');
+      document.querySelectorAll('.clip-card.drag-over').forEach((el) => el.classList.remove('drag-over'));
+    });
+    card.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      if (_dragClipIdx !== null && _dragClipIdx !== idx) card.classList.add('drag-over');
+    });
+    card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
+    card.addEventListener('drop', (e) => {
+      e.preventDefault();
+      card.classList.remove('drag-over');
+      if (_dragClipIdx === null || _dragClipIdx === idx) return;
+      const [moved] = state.clips.splice(_dragClipIdx, 1);
+      state.clips.splice(idx, 0, moved);
+      _dragClipIdx = null;
+      renderClipsList();
+      timeline?.updateState({ clips: state.clips, activeClip: getActiveClip() });
+    });
+
     card.addEventListener('click', (e) => {
       if (e.target.tagName === 'INPUT' || e.target.classList.contains('clip-del')) return;
       selectClip(clip.id);
@@ -767,7 +856,7 @@ function renderClipsList() {
 
     card.append(top, meta, reason);
     listEl.appendChild(card);
-  }
+  });
 }
 
 function refreshWordsEditor() {
@@ -993,16 +1082,152 @@ function setupStudioControls() {
     },
   });
 
-  // Tabs (Subtitles / Style / Hook Analyzer)
+  // Tabs (5-Tab Apple Pro Inspector)
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
       document.querySelectorAll('.tab-content').forEach((t) => t.classList.remove('active'));
       btn.classList.add('active');
-      const map = { subtitles: 'tabSubtitles', style: 'tabStyle', analyze: 'tabAnalyze' };
-      $(map[btn.dataset.tab] || 'tabSubtitles').classList.add('active');
+      const map = {
+        frame: 'tabFrame',
+        fx: 'tabFx',
+        text: 'tabText',
+        audio: 'tabAudio',
+        analyze: 'tabAnalyze',
+      };
+      $(map[btn.dataset.tab] || 'tabFrame')?.classList.add('active');
     });
   });
+
+  // Bypass A/B Toggle ("До / После") & Topbar Export / Presets / Hotkeys / Select All
+  const toggleBypass = () => {
+    const next = !player.bypass;
+    player.setBypass(next);
+    $('btnBypassPreview')?.classList.toggle('active', next);
+    showToast(next ? 'Режим Оригинал (До эффектов)' : 'Режим Студия (С эффектами)');
+  };
+  $('btnBypassPreview')?.addEventListener('click', toggleBypass);
+  $('btnExportTop')?.addEventListener('click', () => $('btnRenderClips')?.click());
+  $('btnToggleSelectAll')?.addEventListener('click', () => {
+    const allOn = state.clips.length > 0 && state.clips.every((c) => c.selected);
+    state.clips.forEach((c) => { c.selected = !allOn; });
+    renderClipsList();
+  });
+
+  // Double-click any slider to reset to its HTML defaultValue
+  document.querySelectorAll('input[type="range"]').forEach((rng) => {
+    rng.addEventListener('dblclick', () => {
+      rng.value = rng.defaultValue;
+      rng.dispatchEvent(new Event('input', { bubbles: true }));
+      showToast('Ползунок сброшен');
+    });
+  });
+
+  // Per-section reset buttons inside <summary>
+  document.querySelectorAll('.btn-reset-sec').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const sec = btn.dataset.resetSection;
+      if (sec === 'lumetri') {
+        state.effects.lumetri = { preset: 'none', exposure: 0, contrast: 1, saturation: 1, temperature: 0, sharpness: 0, vignette_strength: 0, lut_id: null };
+        state.effects.capcut_filter = 'none';
+        $('fxCapcutFilter').value = 'none';
+      } else if (sec === 'optics') {
+        state.effects.bloom_strength = 0;
+        state.effects.film_grain = 0;
+        state.effects.chromatic_aberration = 0;
+        state.effects.optical_flow_slowmo = false;
+        state.effects.speed_ramp = 'none';
+        state.effects.hook_vfx = 'none';
+      } else if (sec === 'banner') {
+        state.effects.banner_text = '';
+        state.effects.banner_font_size = 44;
+        state.effects.banner_scale_pct = 100;
+        state.effects.banner_letter_spacing = 0;
+        state.effects.banner_rotation = 0;
+      } else if (sec === 'audio') {
+        state.audio = {
+          ...state.audio,
+          audio_preset: 'youtube_clear',
+          voice_volume: 1.0,
+          limiter_enabled: true,
+          limiter_ceiling_db: -1.0,
+          limiter_release_ms: 60,
+          compressor_mode: 'soft',
+          noise_gate_enabled: false,
+          noise_gate_db: -42.0,
+          deesser_amount: 0.25,
+          eq_bass_db: 0.0,
+          eq_mid_db: 0.0,
+          eq_presence_db: 0.0,
+          warmth: 0.0,
+          music_stereo_width: 1.0,
+        };
+      }
+      syncInspectorFromState();
+      showToast('Настройки раздела сброшены');
+    });
+  });
+
+  // Custom User Presets Modal (localStorage)
+  const PRESETS_KEY = 'shortscut_user_presets_v1';
+  const loadUserPresets = () => {
+    try { return JSON.parse(localStorage.getItem(PRESETS_KEY) || '[]'); } catch { return []; }
+  };
+  const renderUserPresets = () => {
+    const list = $('userPresetsList');
+    if (!list) return;
+    const presets = loadUserPresets();
+    if (!presets.length) {
+      list.innerHTML = '<div class="muted-small">Пока нет сохранённых пресетов.</div>';
+      return;
+    }
+    list.innerHTML = '';
+    presets.forEach((p, idx) => {
+      const row = document.createElement('div');
+      row.className = 'user-preset-row';
+      row.innerHTML = `<span>${p.name}</span><div class="inline-actions"><button type="button" class="btn btn-xs btn-primary apply-p">Применить</button><button type="button" class="btn btn-xs btn-ghost del-p">✕</button></div>`;
+      row.querySelector('.apply-p').addEventListener('click', () => {
+        if (p.effects) Object.assign(state.effects, p.effects);
+        if (p.audio) Object.assign(state.audio, p.audio);
+        if (p.subtitleStyle) Object.assign(state.subtitleStyle, p.subtitleStyle);
+        syncInspectorFromState();
+        $('presetsModal').classList.add('hidden');
+        showToast(`Пресет «${p.name}» применён`);
+      });
+      row.querySelector('.del-p').addEventListener('click', () => {
+        const next = loadUserPresets().filter((_, i) => i !== idx);
+        localStorage.setItem(PRESETS_KEY, JSON.stringify(next));
+        renderUserPresets();
+      });
+      list.appendChild(row);
+    });
+  };
+  $('btnPresetsMenu')?.addEventListener('click', () => {
+    renderUserPresets();
+    $('presetsModal').classList.remove('hidden');
+  });
+  $('btnClosePresets')?.addEventListener('click', () => $('presetsModal').classList.add('hidden'));
+  $('btnSaveUserPreset')?.addEventListener('click', () => {
+    const name = ($('newPresetName')?.value || '').trim();
+    if (!name) { showToast('Введите название пресета', 'error'); return; }
+    const presets = loadUserPresets();
+    presets.unshift({
+      name,
+      effects: structuredClone(state.effects),
+      audio: structuredClone(state.audio),
+      subtitleStyle: structuredClone(state.subtitleStyle),
+    });
+    localStorage.setItem(PRESETS_KEY, JSON.stringify(presets.slice(0, 20)));
+    $('newPresetName').value = '';
+    renderUserPresets();
+    showToast(`Пресет «${name}» сохранён`);
+  });
+
+  // Hotkeys modal
+  $('btnHotkeys')?.addEventListener('click', () => $('hotkeysModal').classList.remove('hidden'));
+  $('btnCloseHotkeys')?.addEventListener('click', () => $('hotkeysModal').classList.add('hidden'));
 
   // Transport, Razor, Undo/Redo & Timeline Zoom
   $('btnStepBack').addEventListener('click', () => player.stepFrames(-1));
@@ -1049,6 +1274,8 @@ function setupStudioControls() {
       player.seekTo(($('mainVideo').currentTime || 0) + 2.0);
     } else if (e.code === 'KeyC' && !e.ctrlKey) {
       razorSplitActiveClip();
+    } else if (e.code === 'KeyB' && !e.ctrlKey) {
+      $('btnBypassPreview')?.click();
     }
   });
 
@@ -1558,11 +1785,80 @@ function setupStudioControls() {
     $('silenceMinDurVal').textContent = e.target.value;
   });
 
+  // Pro Audio Mastering Studio & Music Mixer
+  $('audioPreset').addEventListener('change', (e) => {
+    const p = e.target.value;
+    state.audio.audio_preset = p;
+    const map = {
+      podcast_warm: { eq_bass_db: 2.5, eq_mid_db: -2.0, eq_presence_db: 2.5, compressor_mode: 'broadcast', deesser_amount: 0.35, warmth: 0.25 },
+      youtube_clear: { eq_bass_db: 0.5, eq_mid_db: -1.5, eq_presence_db: 3.0, compressor_mode: 'punchy', deesser_amount: 0.30, warmth: 0.05 },
+      gaming_stream: { eq_bass_db: 0.0, eq_mid_db: -1.0, eq_presence_db: 2.0, compressor_mode: 'broadcast', deesser_amount: 0.40, warmth: 0.0 },
+      cinema_trailer: { eq_bass_db: 3.5, eq_mid_db: -1.5, eq_presence_db: 2.5, compressor_mode: 'punchy', deesser_amount: 0.20, warmth: 0.2 },
+    };
+    if (map[p]) Object.assign(state.audio, map[p]);
+    syncInspectorFromState();
+  });
+  $('audioLimiter').addEventListener('change', (e) => {
+    state.audio.limiter_enabled = e.target.checked;
+    $('limiterControls').classList.toggle('hidden', !e.target.checked);
+    player.applyAudioSettings();
+  });
+  $('limiterCeiling').addEventListener('input', (e) => {
+    state.audio.limiter_ceiling_db = Number(e.target.value);
+    $('limiterCeilingVal').textContent = Number(e.target.value).toFixed(1);
+    player.applyAudioSettings();
+  });
+  $('limiterRelease').addEventListener('input', (e) => {
+    state.audio.limiter_release_ms = Number(e.target.value);
+    $('limiterReleaseVal').textContent = e.target.value;
+    player.applyAudioSettings();
+  });
+  setupSegmented('compressorModeGroup', (val) => {
+    state.audio.compressor_mode = val;
+    player.applyAudioSettings();
+  });
+  $('eqBass').addEventListener('input', (e) => {
+    state.audio.eq_bass_db = Number(e.target.value);
+    $('eqBassVal').textContent = Number(e.target.value).toFixed(1);
+    player.applyAudioSettings();
+  });
+  $('eqMid').addEventListener('input', (e) => {
+    state.audio.eq_mid_db = Number(e.target.value);
+    $('eqMidVal').textContent = Number(e.target.value).toFixed(1);
+    player.applyAudioSettings();
+  });
+  $('eqPresence').addEventListener('input', (e) => {
+    state.audio.eq_presence_db = Number(e.target.value);
+    $('eqPresenceVal').textContent = Number(e.target.value).toFixed(1);
+    player.applyAudioSettings();
+  });
+  $('audioDeesser').addEventListener('input', (e) => {
+    state.audio.deesser_amount = Number(e.target.value) / 100;
+    $('deesserVal').textContent = e.target.value;
+    player.applyAudioSettings();
+  });
+  $('audioWarmth').addEventListener('input', (e) => {
+    state.audio.warmth = Number(e.target.value) / 100;
+    $('warmthVal').textContent = e.target.value;
+  });
+  $('audioNoiseGate').addEventListener('change', (e) => {
+    state.audio.noise_gate_enabled = e.target.checked;
+    $('noiseGateRow').classList.toggle('hidden', !e.target.checked);
+  });
+  $('noiseGateDb').addEventListener('input', (e) => {
+    state.audio.noise_gate_db = Number(e.target.value);
+    $('noiseGateDbVal').textContent = e.target.value;
+  });
+  $('musicStereoWidth').addEventListener('input', (e) => {
+    state.audio.music_stereo_width = Number(e.target.value);
+    $('musicStereoVal').textContent = Number(e.target.value).toFixed(2);
+  });
+
   // Audio & Music Mixer
   $('voiceVolume').addEventListener('input', (e) => {
     state.audio.voice_volume = Number(e.target.value) / 100;
     $('voiceVolVal').textContent = e.target.value;
-    $('btnMuteVoice').textContent = state.audio.voice_volume <= 0 ? '🔊 Вкл 100%' : '🔇 Без звука';
+    $('btnMuteVoice').textContent = state.audio.voice_volume <= 0 ? 'Вкл 100%' : 'Без звука';
     player.applyCropPreview();
   });
   $('btnMuteVoice').addEventListener('click', () => {
@@ -1570,7 +1866,7 @@ function setupStudioControls() {
     state.audio.voice_volume = mute ? 0 : 1.0;
     $('voiceVolume').value = mute ? '0' : '100';
     $('voiceVolVal').textContent = mute ? '0' : '100';
-    $('btnMuteVoice').textContent = mute ? '🔊 Вкл 100%' : '🔇 Без звука';
+    $('btnMuteVoice').textContent = mute ? 'Вкл 100%' : 'Без звука';
     player.applyCropPreview();
   });
   $('audioLoudnorm').addEventListener('change', (e) => {
@@ -1610,11 +1906,12 @@ function setupStudioControls() {
     if (!state.project) return;
     const selected = state.clips.filter((c) => c.selected);
     if (!selected.length) {
-      alert('Отметьте хотя бы один клип галочкой для экспорта.');
+      showToast('Отметьте хотя бы одну сцену галочкой для экспорта.', 'error');
       return;
     }
 
     $('btnRenderClips').disabled = true;
+    if ($('btnExportTop')) $('btnExportTop').disabled = true;
     $('renderProgressBox').classList.remove('hidden');
     $('renderProgressBar').style.width = '0%';
     $('renderProgressMsg').textContent = 'Запуск монтажа FFmpeg...';
@@ -1646,10 +1943,13 @@ function setupStudioControls() {
         })
         .join('');
       $('outputsArea').classList.remove('hidden');
+      showToast(`Экспорт завершён (${outputs.length})`);
     } catch (err) {
       $('renderProgressMsg').textContent = `Ошибка: ${err.message}`;
+      showToast(err.message, 'error');
     } finally {
       $('btnRenderClips').disabled = false;
+      if ($('btnExportTop')) $('btnExportTop').disabled = false;
     }
   });
 

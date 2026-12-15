@@ -1,5 +1,6 @@
 /** Studio 9:16 video player, crop framing preview, direct overlay Drag-and-Drop, Snap Guides, Resize, and RAF loop. */
 
+import { StudioAudioEngine } from './audio_engine.js';
 import { renderLiveSubtitles } from './subtitles.js';
 
 export class StudioPlayer {
@@ -8,6 +9,8 @@ export class StudioPlayer {
     this.getState = getState;
     this.cb = typeof callbacks === 'function' ? { onOffsetDrag: callbacks } : (callbacks || {});
     this.rafId = null;
+    this.bypass = false;
+    this.audioEngine = els.mainVideo ? new StudioAudioEngine(els.mainVideo) : null;
 
     this.dragMode = null; // 'video_x' | 'overlay' | 'resize'
     this.dragTarget = null; // 'banner' | 'subtitle'
@@ -44,6 +47,11 @@ export class StudioPlayer {
     const { mainVideo, bgBlurVideo, previewFrame, bannerOverlay, subtitleOverlay } = this.els;
 
     mainVideo.addEventListener('play', () => {
+      if (this.audioEngine) {
+        this.audioEngine.ensureConnected();
+        this.audioEngine.resume();
+        this.applyAudioSettings();
+      }
       if (!bgBlurVideo.classList.contains('hidden')) {
         bgBlurVideo.currentTime = mainVideo.currentTime;
         bgBlurVideo.play().catch(() => {});
@@ -393,7 +401,7 @@ export class StudioPlayer {
     const lumSat = Number(lum.saturation) || 1;
     const lumCss = `brightness(${lumBrightness.toFixed(2)}) contrast(${lumContrast.toFixed(2)}) saturate(${lumSat.toFixed(2)})`;
     const capCss = filterMap[effects?.capcut_filter || 'none'] || '';
-    mainVideo.style.filter = `${lumCss} ${capCss}`.trim();
+    mainVideo.style.filter = this.bypass ? '' : `${lumCss} ${capCss}`.trim();
 
     const spd = Number(effects?.speed || 1);
     mainVideo.playbackRate = spd;
@@ -401,7 +409,8 @@ export class StudioPlayer {
 
     const vol = Number(audio?.voice_volume ?? 1);
     mainVideo.muted = vol <= 0.005;
-    mainVideo.volume = Math.max(0, Math.min(1, vol));
+    mainVideo.volume = this.audioEngine?.connected ? 1.0 : Math.max(0, Math.min(1, vol));
+    this.applyAudioSettings();
 
     // Free-positioned CapCut Banner preview (font, letter-spacing, scale, stroke, color, animation)
     if (bannerOverlay) {
@@ -488,6 +497,30 @@ export class StudioPlayer {
 
     renderLiveSubtitles(subtitleOverlay, previewFrame, state.words, t, state.subtitleStyle);
     this.cb.onTick?.(t);
+
+    if (this.audioEngine && this.audioEngine.connected) {
+      const db = mainVideo.paused ? -60 : this.audioEngine.getPeakDb();
+      const fillEl = document.getElementById('vuMeterFill');
+      const lblEl = document.getElementById('vuPeakLabel');
+      if (fillEl) {
+        const pct = Math.max(0, Math.min(100, ((db + 54) / 54) * 100));
+        fillEl.style.width = `${pct.toFixed(0)}%`;
+      }
+      if (lblEl) {
+        lblEl.textContent = db <= -58 ? '-∞' : `${db.toFixed(0)}dB`;
+      }
+    }
+  }
+
+  setBypass(flag) {
+    this.bypass = Boolean(flag);
+    this.applyCropPreview();
+  }
+
+  applyAudioSettings() {
+    if (!this.audioEngine) return;
+    const { audio } = this.getState();
+    this.audioEngine.applySettings(audio, this.bypass);
   }
 
   _fmt(sec) {

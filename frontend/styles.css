@@ -1835,3 +1835,302 @@ input[type="range"] {
 .banner-overlay.anim-pop_in { animation: scPopIn 0.32s cubic-bezier(0.22, 1.35, 0.36, 1); }
 .banner-overlay.anim-slide_up { animation: scSlideUp 0.32s ease-out; }
 .banner-overlay.anim-glitch_in { animation: scGlitchIn 0.28s steps(3); }
+
+/* ============================================================
+   11/10 Apple Pro UI: 5-Tab Studio, SVG Icons, VU Meter, Drag Clips & Modals
+   ============================================================ */
+.btn-with-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.ic {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.ic-sm {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.muted-ic {
+  color: var(--text-muted);
+}
+
+.inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.clips-drag-hint {
+  padding: 0 12px 6px;
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+.clip-card {
+  cursor: grab;
+  transition: transform 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+
+.clip-card.dragging {
+  opacity: 0.45;
+  cursor: grabbing;
+}
+
+.clip-card.drag-over {
+  border-color: #f5f5f7 !important;
+  box-shadow: 0 -2px 0 #f5f5f7;
+}
+
+.tabs.tabs-5 {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+  padding: 6px 6px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: #0b0b0d;
+}
+
+.tabs.tabs-5 .tab-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 8px 8px 0 0;
+}
+
+.tabs.tabs-5 .tab-btn.active {
+  background: rgba(255, 255, 255, 0.06);
+  color: #f5f5f7;
+  border-bottom-color: #f5f5f7;
+}
+
+.inspector-acc {
+  background: #141417;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  margin-bottom: 10px;
+  overflow: hidden;
+}
+
+.inspector-acc summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #f5f5f7;
+  cursor: pointer;
+  user-select: none;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.inspector-acc summary::-webkit-details-marker {
+  display: none;
+}
+
+.inspector-acc summary::before {
+  content: "▸";
+  display: inline-block;
+  margin-right: 7px;
+  color: #8e8e93;
+  transition: transform 0.16s ease;
+}
+
+.inspector-acc[open] summary::before {
+  transform: rotate(90deg);
+}
+
+.inspector-acc summary span {
+  flex: 1;
+}
+
+.acc-body {
+  padding: 8px 12px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.btn-reset-sec {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #aeaeb2;
+  border-radius: 6px;
+  width: 22px;
+  height: 22px;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+}
+
+.btn-reset-sec:hover {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.master-rack-box {
+  background: #0e0e11;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  padding: 9px 10px;
+}
+
+.vu-meter-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.vu-meter-track {
+  width: 56px;
+  height: 6px;
+  border-radius: 999px;
+  background: #242428;
+  overflow: hidden;
+}
+
+.vu-meter-fill {
+  width: 0%;
+  height: 100%;
+  background: linear-gradient(90deg, #30d158 0%, #ffd60a 72%, #ff453a 100%);
+  transition: width 0.06s linear;
+}
+
+.vu-peak-lbl {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10.5px;
+  color: #aeaeb2;
+  min-width: 34px;
+  text-align: right;
+}
+
+.btn-bypass.active {
+  background: #f5f5f7 !important;
+  color: #000000 !important;
+  border-color: #ffffff !important;
+  font-weight: 700;
+}
+
+/* Apple Toast Notifications */
+.toast-container {
+  position: fixed;
+  bottom: 22px;
+  right: 22px;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.toast-item {
+  background: rgba(24, 24, 28, 0.94);
+  backdrop-filter: blur(18px);
+  color: #f5f5f7;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  padding: 10px 15px;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+  animation: scFadeZoom 0.18s ease-out;
+}
+
+.toast-item.error {
+  border-color: rgba(255, 69, 58, 0.65);
+  color: #ffb4ae;
+}
+
+/* Frosted Glass Modals */
+.sc-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  background: rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(6px);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+
+.sc-modal {
+  width: min(460px, 100%);
+  background: #141417;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  padding: 16px 18px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
+}
+
+.sc-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.sc-modal-head h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.hotkeys-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 14px;
+  align-items: center;
+  font-size: 13px;
+}
+
+.hotkeys-grid kbd {
+  background: #242428;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  color: #f5f5f7;
+}
+
+.user-presets-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.user-preset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #1c1c20;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.user-preset-row span {
+  font-weight: 600;
+  font-size: 13px;
+}

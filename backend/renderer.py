@@ -11,7 +11,7 @@ from typing import Callable, Optional
 from urllib.parse import quote
 
 from .config import OUTPUT_DIR, UPLOADS_DIR, WORK_DIR, find_ffmpeg, find_ffprobe
-from .models import ClipItem, EditEffectsSettings, LumetriSettings, RenderRequest
+from .models import AudioSettings, ClipItem, EditEffectsSettings, LumetriSettings, RenderRequest
 from .sfx import detect_music_beats, ensure_sfx_file
 from .silence import compute_kept_segments, detect_silences, remap_words_for_segments
 from .subtitles import generate_ass_subtitles, generate_banner_ass, generate_title_card_ass
@@ -198,6 +198,75 @@ def _build_lumetri_filters(lumetri: LumetriSettings, clip_work_dir: Path) -> lis
         filters.append("lut3d=file=lut.cube")
 
     return filters
+
+
+def _build_voice_mastering_filters(audio: AudioSettings, effects: EditEffectsSettings) -> list[str]:
+    """Build Pro Audio Mastering chain: highpass, noise gate, denoise, 3-band EQ, de-esser, compressor, warmth."""
+    filters: list[str] = []
+
+    preset = getattr(audio, "audio_preset", "youtube_clear") or "youtube_clear"
+    preset_map = {
+        "custom": (0.0, 0.0, 0.0, 0.0, "soft"),
+        "podcast_warm": (2.5, -2.0, 2.5, 0.35, "broadcast"),
+        "youtube_clear": (0.5, -1.5, 3.0, 0.30, "punchy"),
+        "gaming_stream": (0.0, -1.0, 2.0, 0.40, "broadcast"),
+        "cinema_trailer": (3.5, -1.5, 2.5, 0.20, "punchy"),
+    }
+    p_bass, p_mid, p_pres, p_deess, p_comp = preset_map.get(preset, preset_map["custom"])
+
+    if preset != "custom" or (effects.preset != "clean" and effects.voice_enhance):
+        filters.append("highpass=f=80")
+
+    if getattr(audio, "noise_gate_enabled", False):
+        gate_db = float(getattr(audio, "noise_gate_db", -42.0))
+        gate_lin = max(0.0005, min(0.2, 10.0 ** (gate_db / 20.0)))
+        filters.append(f"agate=threshold={gate_lin:.5f}:ratio=3:attack=15:release=140")
+
+    if audio.denoise:
+        filters.append("afftdn=nf=-25")
+
+    bass = max(-10.0, min(10.0, float(getattr(audio, "eq_bass_db", 0.0)) + (0.0 if preset == "custom" else p_bass * 0.6)))
+    mid = max(-10.0, min(10.0, float(getattr(audio, "eq_mid_db", 0.0)) + (0.0 if preset == "custom" else p_mid * 0.6)))
+    pres = max(-10.0, min(10.0, float(getattr(audio, "eq_presence_db", 0.0)) + (0.0 if preset == "custom" else p_pres * 0.6)))
+
+    if abs(bass) > 0.2:
+        filters.append(f"equalizer=f=110:t=q:w=1.2:g={bass:.2f}")
+    if abs(mid) > 0.2:
+        filters.append(f"equalizer=f=350:t=q:w=1.4:g={mid:.2f}")
+    if abs(pres) > 0.2:
+        filters.append(f"equalizer=f=3500:t=q:w=1.2:g={pres:.2f}")
+    if pres > 1.2:
+        filters.append(f"equalizer=f=10000:t=q:w=1.0:g={min(3.0, pres * 0.45):.2f}")
+
+    deess_amt = float(getattr(audio, "deesser_amount", 0.25))
+    if preset != "custom":
+        deess_amt = max(deess_amt, p_deess * 0.8)
+    if deess_amt > 0.05:
+        filters.append(f"equalizer=f=6800:t=q:w=2.0:g={-deess_amt * 7.5:.2f}")
+
+    comp_mode = getattr(audio, "compressor_mode", None) or p_comp
+    if comp_mode == "broadcast":
+        filters.append("acompressor=threshold=-22dB:ratio=4.5:attack=8:release=90:makeup=3")
+    elif comp_mode == "punchy":
+        filters.append("acompressor=threshold=-19dB:ratio=3.5:attack=10:release=110:makeup=2.2")
+    elif comp_mode == "soft":
+        filters.append("acompressor=threshold=-16dB:ratio=2.4:attack=14:release=140:makeup=1.5")
+
+    warmth = float(getattr(audio, "warmth", 0.0))
+    if warmth > 0.1:
+        filters.append("asoftclip=type=tanh")
+
+    return filters
+
+
+def _build_master_limiter_filter(audio: AudioSettings) -> Optional[str]:
+    """Return brickwall true-peak FFmpeg limiter string to prevent clipping across voice + music + SFX."""
+    if not getattr(audio, "limiter_enabled", True):
+        return None
+    ceiling_db = float(getattr(audio, "limiter_ceiling_db", -1.0))
+    limit_lin = max(0.35, min(0.99, 10.0 ** (ceiling_db / 20.0)))
+    release_ms = max(10, min(300, int(getattr(audio, "limiter_release_ms", 60))))
+    return f"alimiter=limit={limit_lin:.4f}:attack=5:release={release_ms}:level=false"
 
 
 def _resolve_canvas_dims(aspect_ratio: str, upscale_4k: bool) -> tuple[int, int, int, int]:
@@ -754,16 +823,9 @@ def render_clip(
             filter_parts.append(f"{voice_out}atempo={speed:.4f}[aspeed]")
             voice_out = "[aspeed]"
 
-        if req.audio.denoise:
-            filter_parts.append(f"{voice_out}afftdn=nf=-25[adenoise]")
-            voice_out = "[adenoise]"
-
-        if req.effects.preset != "clean" and req.effects.voice_enhance:
-            filter_parts.append(
-                f"{voice_out}highpass=f=80,"
-                "acompressor=threshold=-18dB:ratio=2.8:attack=12:release=120:makeup=2,"
-                "equalizer=f=6500:t=q:w=2:g=-3[aenh]"
-            )
+        voice_master = _build_voice_mastering_filters(req.audio, req.effects)
+        if voice_master:
+            filter_parts.append(f"{voice_out}{','.join(voice_master)}[aenh]")
             voice_out = "[aenh]"
 
         if abs(voice_vol - 1.0) > 0.01:
@@ -786,6 +848,9 @@ def render_clip(
         music_idx = next_input_idx
         next_input_idx += 1
         m_filters = [f"volume={req.audio.music_volume:.3f}"]
+        stereo_w = float(getattr(req.audio, "music_stereo_width", 1.0) or 1.0)
+        if abs(stereo_w - 1.0) > 0.04:
+            m_filters.append(f"extrastereo=m={stereo_w:.2f}")
         if req.audio.music_fade and out_duration >= 1.0:
             mf_out = max(0.3, out_duration - 0.45)
             m_filters.append(f"afade=t=in:st=0:d=0.35,afade=t=out:st={mf_out:.3f}:d=0.45")
@@ -820,6 +885,7 @@ def render_clip(
             except ValueError:
                 pass
 
+    lim_filter = None if skip_music else _build_master_limiter_filter(req.audio)
     if active_sfx_inputs:
         mix_labels = [main_bus]
         for k, (_, rel_t, s_vol) in enumerate(active_sfx_inputs):
@@ -830,11 +896,14 @@ def render_clip(
                 f"[{sfx_idx}:a]aresample=48000,adelay={delay_ms}:all=1,volume={s_vol:.2f}[asfx{k}]"
             )
             mix_labels.append(f"[asfx{k}]")
+        lim_suffix = f",{lim_filter}" if lim_filter else ""
         filter_parts.append(
-            f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=0:normalize=0[aout]"
+            f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=0:normalize=0{lim_suffix}[aout]"
         )
     else:
-        if main_bus != "[aout]":
+        if lim_filter:
+            filter_parts.append(f"{main_bus}{lim_filter}[aout]")
+        elif main_bus != "[aout]":
             filter_parts.append(f"{main_bus}acopy[aout]")
 
     filter_graph = ";".join(filter_parts)
@@ -1273,6 +1342,9 @@ def render_trailer(
             "aresample=48000",
             f"volume={req.audio.music_volume:.3f}",
         ]
+        stereo_w = float(getattr(req.audio, "music_stereo_width", 1.0) or 1.0)
+        if abs(stereo_w - 1.0) > 0.04:
+            m_filters.append(f"extrastereo=m={stereo_w:.2f}")
         if req.audio.music_fade and total_dur >= 1.2:
             mf_out = max(0.3, total_dur - 0.6)
             m_filters.append(f"afade=t=in:st=0:d=0.45,afade=t=out:st={mf_out:.3f}:d=0.6")
@@ -1319,6 +1391,8 @@ def render_trailer(
         if len(transition_offsets) >= 2:
             auto_sfx_inputs.append((ensure_sfx_file("sub_drop"), transition_offsets[-1], 0.74))
 
+    trailer_lim = _build_master_limiter_filter(req.audio)
+    lim_suffix = f",{trailer_lim}" if trailer_lim else ""
     if auto_sfx_inputs:
         mix_labels = [audio_bus]
         for k, (_, s_time, s_vol) in enumerate(auto_sfx_inputs):
@@ -1331,10 +1405,12 @@ def render_trailer(
             mix_labels.append(f"[atsfx{k}]")
         filter_parts.append(
             f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=0:normalize=0,"
-            "loudnorm=I=-14:TP=-1.0:LRA=11[aout]"
+            f"loudnorm=I=-14:TP=-1.0:LRA=11{lim_suffix}[aout]"
         )
     elif music_path is not None:
-        filter_parts.append(f"{audio_bus}loudnorm=I=-14:TP=-1.0:LRA=11[aout]")
+        filter_parts.append(f"{audio_bus}loudnorm=I=-14:TP=-1.0:LRA=11{lim_suffix}[aout]")
+    elif trailer_lim:
+        filter_parts.append(f"{audio_bus}{trailer_lim}[aout]")
     else:
         filter_parts.append(f"{audio_bus}acopy[aout]")
 
