@@ -1,5 +1,5 @@
 .venv/
-bin/
+/bin/
 __pycache__/
 *.pyc
 *.pyo
@@ -14,3 +14,5 @@ output/*
 rust-app/target/
 *.key
 morozov-keygen.exe
+dist/
+MorozovStudio-Setup-*.exe
