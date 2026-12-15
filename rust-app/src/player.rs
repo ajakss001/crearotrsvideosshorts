@@ -12,11 +12,13 @@ use egui::{Color32, ColorImage, Context, Pos2, Rect, Rounding, Stroke, TextureHa
 use rodio::{OutputStream, Sink};
 
 use crate::ffmpeg::{background_cmd, find_ffmpeg, work_dir};
-use crate::models::{AspectRatio, BannerStyle, CropMode, CropSettings, EffectsSettings, ProjectMeta};
+use crate::models::{
+    AspectRatio, BannerStyle, CropMode, CropSettings, EffectsSettings, FeedPreviewMode, ProjectMeta,
+};
 use crate::theme::{
     draw_dashed_rect, ACCENT, BG_GHOST_HOVER, BG_INPUT, BG_MONITOR_EMPTY, BG_STAGE, BORDER_DASH,
-    BORDER_DIVIDER, BORDER_SUBTLE, RADIUS_CTRL, RADIUS_MONITOR, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    BORDER_DIVIDER, BORDER_SUBTLE, RADIUS_CTRL, RADIUS_MONITOR, STATUS_AMBER, STATUS_GREEN,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 struct SeekRequest {
@@ -661,11 +663,15 @@ impl NativePlayer {
         fx: &mut EffectsSettings,
         bypass: bool,
         show_safe_zone: bool,
+        feed_mode: FeedPreviewMode,
+        mute_test_remaining: Option<f32>,
+        compression_sim: bool,
     ) -> bool {
         let mut open_clicked = false;
         let avail = ui.available_size();
         let target_ar = match crop.aspect_ratio {
             AspectRatio::Vertical9x16 => 9.0 / 16.0,
+            AspectRatio::Square1x1 => 1.0,
             AspectRatio::Horizontal16x9 | AspectRatio::Cinema239 => 16.0 / 9.0,
         };
 
@@ -852,6 +858,110 @@ impl NativePlayer {
         // Frame border
         if self.texture.is_some() {
             p.rect_stroke(rect, Rounding::same(RADIUS_MONITOR), Stroke::new(1.0_f32, BORDER_SUBTLE));
+        }
+
+        // TikTok / Shorts / Reels Live Feed Simulator Overlay
+        if feed_mode != FeedPreviewMode::Off && crop.aspect_ratio == AspectRatio::Vertical9x16 {
+            let icon_x = rect.right() - 22.0;
+            let base_y = rect.bottom() - rect.height() * 0.42;
+            let labels = match feed_mode {
+                FeedPreviewMode::TikTok => ["♥", "💬", "🔖", "↗"],
+                FeedPreviewMode::Shorts => ["👍", "👎", "💬", "↗"],
+                FeedPreviewMode::Reels => ["♡", "💬", "➤", "⋯"],
+                FeedPreviewMode::Off => ["", "", "", ""],
+            };
+            for (k, ch) in labels.iter().enumerate() {
+                let cy = base_y + (k as f32) * 34.0;
+                p.circle_filled(
+                    Pos2::new(icon_x, cy),
+                    12.0,
+                    Color32::from_rgba_unmultiplied(15, 15, 20, 145),
+                );
+                p.text(
+                    Pos2::new(icon_x, cy),
+                    egui::Align2::CENTER_CENTER,
+                    *ch,
+                    egui::FontId::proportional(11.0),
+                    Color32::from_rgba_unmultiplied(245, 245, 247, 220),
+                );
+            }
+            let cap_y = rect.bottom() - 48.0;
+            p.rect_filled(
+                Rect::from_min_max(Pos2::new(rect.left(), cap_y - 14.0), rect.max),
+                Rounding::ZERO,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 95),
+            );
+            p.text(
+                Pos2::new(rect.left() + 12.0, cap_y),
+                egui::Align2::LEFT_TOP,
+                "@morozov_studio",
+                egui::FontId::proportional(11.5),
+                Color32::WHITE,
+            );
+            p.text(
+                Pos2::new(rect.left() + 12.0, cap_y + 16.0),
+                egui::Align2::LEFT_TOP,
+                format!("{} • Превью зоны интерфейса", feed_mode.label()),
+                egui::FontId::proportional(10.0),
+                Color32::from_rgba_unmultiplied(220, 220, 228, 210),
+            );
+            p.text(
+                Pos2::new(rect.center().x, rect.top() + 16.0),
+                egui::Align2::CENTER_CENTER,
+                match feed_mode {
+                    FeedPreviewMode::TikTok => "Подписки   |   Рекомендации",
+                    FeedPreviewMode::Shorts => "Shorts",
+                    FeedPreviewMode::Reels => "Reels",
+                    FeedPreviewMode::Off => "",
+                },
+                egui::FontId::proportional(11.0),
+                Color32::from_rgba_unmultiplied(245, 245, 247, 210),
+            );
+        }
+
+        // Social compression preview / Anti-Compression status badge
+        if compression_sim && self.texture.is_some() {
+            if !fx.anti_compression {
+                // Subtle macroblock check lines showing dark banding risk before anti-compression
+                let step = 18.0_f32;
+                let line_col = Color32::from_rgba_unmultiplied(255, 255, 255, 11);
+                let mut x = rect.left() + step;
+                while x < rect.right() {
+                    p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.0_f32, line_col));
+                    x += step;
+                }
+            }
+            let badge_w = if fx.anti_compression { 156.0 } else { 142.0 };
+            let badge_r = Rect::from_min_size(Pos2::new(rect.right() - badge_w - 10.0, rect.top() + 10.0), Vec2::new(badge_w, 22.0));
+            p.rect_filled(
+                badge_r,
+                Rounding::same(RADIUS_CTRL),
+                if fx.anti_compression {
+                    Color32::from_rgba_unmultiplied(24, 92, 48, 220)
+                } else {
+                    Color32::from_rgba_unmultiplied(110, 68, 12, 220)
+                },
+            );
+            p.text(
+                badge_r.center(),
+                egui::Align2::CENTER_CENTER,
+                if fx.anti_compression { "Анти-мыло ВКЛ" } else { "Симуляция TikTok" },
+                egui::FontId::proportional(10.5),
+                if fx.anti_compression { STATUS_GREEN } else { STATUS_AMBER },
+            );
+        }
+
+        // Mute-Scroll 1.5s Test Indicator
+        if let Some(rem) = mute_test_remaining {
+            let pill = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 36.0), Vec2::new(168.0, 24.0));
+            p.rect_filled(pill, Rounding::same(RADIUS_CTRL), Color32::from_rgba_unmultiplied(255, 159, 10, 230));
+            p.text(
+                pill.center(),
+                egui::Align2::CENTER_CENTER,
+                format!("🔇 БЕЗ ЗВУКА: {rem:.1}с"),
+                egui::FontId::proportional(11.0),
+                Color32::from_rgb(15, 15, 18),
+            );
         }
 
         // Bypass pill indicator

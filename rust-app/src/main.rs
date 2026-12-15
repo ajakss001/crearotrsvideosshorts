@@ -1,20 +1,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio_sfx;
+mod edit_dna;
 mod ffmpeg;
 mod highlights;
 mod license;
 mod models;
 mod player;
 mod projects;
+mod publish_pack;
+mod reaction_cam;
 mod renderer;
 mod recovery;
 mod storage;
+mod style_pack;
 mod subtitles;
 mod theme;
 mod timeline;
 mod ui;
 mod updater;
+mod watcher;
 
 use crate::ffmpeg::app_base_dir;
 use crate::ui::ShortCutApp;
@@ -168,6 +173,7 @@ mod tests {
             trailer: TrailerSettings::default(),
             subtitles: SubtitleStyle::default(),
             words: Vec::new(),
+            metadata_comment: None,
         };
 
         let clip_out = tdir.join("clip_out.mp4");
@@ -372,6 +378,8 @@ mod tests {
             music_beats: vec![1.0, 2.0],
             loop_clip: true,
             show_safe_zone: true,
+            version_slots: Vec::new(),
+            active_version_slot: 0,
         }
     }
 
@@ -609,5 +617,454 @@ mod tests {
         assert!(compare_semver("2.1.0", "2.1.1"));
         assert!(!compare_semver("2.1.0", "v2.1.0"));
         assert!(!compare_semver("2.1.0", "2.0.9"));
+    }
+
+    #[test]
+    fn test_watcher_stability_gate_and_video_filter() {
+        use crate::watcher::{is_supported_video, scan_once_in};
+        use std::collections::{HashMap, HashSet};
+        use std::path::PathBuf;
+
+        let tdir = std::env::temp_dir().join(format!("mrz_watch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tdir);
+        std::fs::create_dir_all(&tdir).unwrap();
+
+        let ignored_txt = tdir.join("notes.txt");
+        std::fs::write(&ignored_txt, vec![1u8; 200_000]).unwrap();
+        assert!(!is_supported_video(&ignored_txt));
+
+        let mp4 = tdir.join("ShadowPlay_2026_12_15.mp4");
+        assert!(is_supported_video(&mp4));
+        std::fs::write(&mp4, vec![7u8; 150_000]).unwrap();
+
+        let mut known: HashSet<PathBuf> = HashSet::new();
+        let mut pending: HashMap<PathBuf, (u64, u8)> = HashMap::new();
+
+        assert!(scan_once_in(&tdir, &mut known, &mut pending, 102_400).is_empty());
+        std::fs::write(&mp4, vec![7u8; 220_000]).unwrap();
+        assert!(scan_once_in(&tdir, &mut known, &mut pending, 102_400).is_empty());
+        assert!(scan_once_in(&tdir, &mut known, &mut pending, 102_400).is_empty());
+        let cap = scan_once_in(&tdir, &mut known, &mut pending, 102_400);
+        assert_eq!(cap.len(), 1);
+        assert_eq!(cap[0].filename, "ShadowPlay_2026_12_15.mp4");
+        assert!(scan_once_in(&tdir, &mut known, &mut pending, 102_400).is_empty());
+
+        let _ = std::fs::remove_dir_all(&tdir);
+    }
+
+    #[test]
+    fn test_reaction_camera_dual_zone_hysteresis_and_cues() {
+        use crate::models::ReactionShot;
+        use crate::reaction_cam::compute_camera_cues;
+
+        let mut samples = Vec::new();
+        for i in 0..20 {
+            let t = i as f64 * 0.5;
+            let s = if t < 3.5 {
+                (t, 0.5, 0.6, 0.4)
+            } else if t < 7.5 {
+                (t, 0.75, 0.05, 0.7)
+            } else {
+                (t, 0.1, 1.1, 0.3)
+            };
+            samples.push(s);
+        }
+
+        let cues = compute_camera_cues(&samples, 10.0, 2.4);
+        assert!(cues.len() >= 3, "Expected >=3 reaction cues, got {:?}", cues);
+        assert_eq!(cues[0].shot, ReactionShot::Split);
+        assert!(cues.iter().any(|c| c.shot == ReactionShot::WebcamFocus));
+        assert!(cues.iter().any(|c| c.shot == ReactionShot::GameplayFocus));
+        assert!((cues.first().unwrap().start - 0.0).abs() < 0.01);
+        assert!((cues.last().unwrap().end - 10.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_musical_key_bpm_detection_and_tuned_sfx() {
+        use crate::audio_sfx::{analyze_key_and_bpm_from_samples, ensure_tuned_sfx_file};
+        use std::f32::consts::PI;
+
+        let sr = 16000.0_f32;
+        let samples: Vec<f32> = (0..16000)
+            .map(|i| {
+                let t = i as f32 / sr;
+                0.5 * (2.0 * PI * 220.0 * t).sin()
+                    + 0.35 * (2.0 * PI * 261.63 * t).sin()
+                    + 0.35 * (2.0 * PI * 329.63 * t).sin()
+            })
+            .collect();
+        let beats = vec![0.0, 0.5, 1.0, 1.5, 2.0, 2.5];
+        let ma = analyze_key_and_bpm_from_samples(&samples, sr, &beats);
+        assert!(ma.key_label.contains("A Minor") || ma.key_label.contains("C Major"), "Got {}", ma.key_label);
+        assert!((ma.bpm - 120.0).abs() < 1.5);
+        assert!(ma.root_hz > 28.0 && ma.root_hz < 100.0);
+
+        let wav = ensure_tuned_sfx_file("braaam", ma.root_hz, ma.bpm).expect("ensure_tuned_sfx_file failed");
+        assert!(wav.is_file() && wav.metadata().unwrap().len() > 10_000);
+        let _ = std::fs::remove_file(&wav);
+    }
+
+    #[test]
+    fn test_style_pack_mrzpack_aead_roundtrip_and_tamper_reject() {
+        use crate::models::{
+            AudioSettings, CropSettings, EffectsSettings, SilenceSettings, SubtitleStyle,
+            TrailerSettings,
+        };
+        use crate::style_pack::{
+            export_style_pack, import_style_pack, StylePackMetadata, StylePackPayload,
+        };
+
+        let pdir = std::env::temp_dir().join(format!("mrz_pack_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pdir);
+        std::fs::create_dir_all(&pdir).unwrap();
+        let pfile = pdir.join("vip_style.mrzpack");
+
+        let meta = StylePackMetadata {
+            name: "Apex Trailer LUT".to_string(),
+            author: "Morozov".to_string(),
+            description: "Dark cinematic pack".to_string(),
+            created_unix: 1_797_300_000,
+            app_version: "3.0.0".to_string(),
+        };
+        let mut fx = EffectsSettings::default();
+        fx.banner_text = "TEST PACK".to_string();
+        fx.anti_compression = true;
+        let payload = StylePackPayload {
+            crop: CropSettings::default(),
+            effects: fx,
+            audio: AudioSettings::default(),
+            silence: SilenceSettings::default(),
+            trailer: TrailerSettings::default(),
+            subtitles: SubtitleStyle::default(),
+        };
+
+        export_style_pack(&pfile, meta, &payload).expect("export_style_pack failed");
+        let (dec_meta, dec_pay) = import_style_pack(&pfile).expect("import_style_pack failed");
+        assert_eq!(dec_meta.name, "Apex Trailer LUT");
+        assert_eq!(dec_pay.effects.banner_text, "TEST PACK");
+        assert!(dec_pay.effects.anti_compression);
+
+        let raw = std::fs::read_to_string(&pfile).unwrap().replace("MRZPK1", "MRZPK9");
+        std::fs::write(&pfile, raw).unwrap();
+        assert!(import_style_pack(&pfile).is_err());
+
+        let _ = std::fs::remove_dir_all(&pdir);
+    }
+
+    #[test]
+    fn test_version_slots_abc_snapshot_backcompat() {
+        use crate::recovery::ProjectSnapshot;
+        let snap = make_dummy_snapshot(1_797_300_000, "autosave", "V3");
+        let json = serde_json::to_string(&snap).unwrap();
+        let v_val: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let mut obj = v_val.as_object().unwrap().clone();
+        obj.remove("version_slots");
+        obj.remove("active_version_slot");
+        let backcompat: ProjectSnapshot =
+            serde_json::from_str(&serde_json::to_string(&obj).unwrap())
+                .expect("Older v2 snapshot must deserialize into v3 cleanly");
+        assert!(backcompat.version_slots.is_empty());
+        assert_eq!(backcompat.active_version_slot, 0);
+    }
+
+    #[test]
+    fn test_edit_dna_offline_analysis_and_apply() {
+        use crate::edit_dna::{analyze_edit_dna, apply_edit_dna};
+        use crate::models::{AudioSettings, ClipItem, EffectsSettings, SilenceSettings, TrailerSettings};
+
+        let ffmpeg = find_ffmpeg().expect("Bundled ffmpeg.exe not found");
+        let tdir = std::env::temp_dir().join(format!("mrz_dna_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tdir);
+        std::fs::create_dir_all(&tdir).unwrap();
+        let ref_mp4 = tdir.join("ref.mp4");
+
+        let mut gen = Command::new(&ffmpeg);
+        no_window(&mut gen);
+        let st = gen
+            .args([
+                "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=24:d=4.0",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4.0",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest", &ref_mp4.to_string_lossy(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(st.success());
+
+        let dna = analyze_edit_dna(&ref_mp4.to_string_lossy()).expect("analyze_edit_dna failed");
+        assert!(dna.avg_shot_len_sec >= 0.5);
+        assert!(dna.recommended_contrast >= 0.85 && dna.recommended_contrast <= 1.38);
+
+        let mut fx = EffectsSettings::default();
+        let mut au = AudioSettings::default();
+        let mut si = SilenceSettings::default();
+        let mut tr = TrailerSettings::default();
+        let mut clips = vec![ClipItem {
+            id: "c1".into(),
+            title: "Long".into(),
+            start: 0.0,
+            end: 35.0,
+            score: 90.0,
+            reason: "".into(),
+            selected: true,
+        }];
+        apply_edit_dna(&dna, &mut fx, &mut au, &mut si, &mut tr, &mut clips, true);
+        assert!((fx.lumetri.contrast - dna.recommended_contrast).abs() < 0.02);
+
+        let _ = std::fs::remove_dir_all(&tdir);
+    }
+
+    #[test]
+    fn test_publish_pack_one_pass_multiformat_and_thumbnails() {
+        use crate::models::{
+            AudioSettings, ClipItem, CropSettings, EffectsSettings, PublishPackOptions,
+            SilenceSettings, SubtitleStyle, TrailerSettings,
+        };
+        use crate::publish_pack::render_publish_pack;
+        use crate::renderer::{RenderConfig, RenderControl};
+
+        let ffmpeg = find_ffmpeg().expect("Bundled ffmpeg.exe not found");
+        let tdir = std::env::temp_dir().join(format!("mrz_packpub_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tdir);
+        std::fs::create_dir_all(&tdir).unwrap();
+        let inp = tdir.join("src.mp4");
+
+        let mut gen = Command::new(&ffmpeg);
+        no_window(&mut gen);
+        assert!(gen
+            .args([
+                "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=24:d=2.2",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.2",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest", &inp.to_string_lossy(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success());
+
+        let meta = probe_video(&inp.to_string_lossy()).unwrap();
+        let clip = ClipItem {
+            id: "p1".into(),
+            title: "Clip".into(),
+            start: 0.0,
+            end: 2.0,
+            score: 90.0,
+            reason: "test".into(),
+            selected: true,
+        };
+        let mut fx = EffectsSettings::default();
+        fx.banner_text = "PACK".into();
+        let cfg = RenderConfig {
+            project: meta,
+            clips: vec![clip.clone()],
+            crop: CropSettings::default(),
+            effects: fx,
+            audio: AudioSettings::default(),
+            silence: SilenceSettings::default(),
+            trailer: TrailerSettings::default(),
+            subtitles: SubtitleStyle::default(),
+            words: Vec::new(),
+            metadata_comment: None,
+        };
+
+        let job_id = format!("tpack{}", std::process::id());
+        let outs = render_publish_pack(
+            &job_id,
+            &clip,
+            &cfg,
+            &PublishPackOptions::default(),
+            &RenderControl::default(),
+            &mut |_, _| {},
+        )
+        .expect("render_publish_pack failed");
+
+        assert_eq!(outs.len(), 6, "Expected 3 MP4s + 3 PNG thumbnails, got {:?}", outs);
+        for rel in &outs {
+            let p = output_dir().join(rel);
+            assert!(p.is_file() && p.metadata().unwrap().len() > 2000, "Missing {rel}");
+        }
+
+        let pack_folder = output_dir().join(format!("pack_{}", &job_id[..6.min(job_id.len())]));
+        let _ = std::fs::remove_dir_all(pack_folder);
+        let _ = std::fs::remove_dir_all(work_dir().join(&job_id));
+        let _ = std::fs::remove_dir_all(&tdir);
+    }
+
+    #[test]
+    fn test_hook_matrix_ab_uniquify_render() {
+        use crate::models::{
+            AudioSettings, BannerStyle, ClipItem, CropSettings, EffectsSettings,
+            HookMatrixSettings, HookVariant, HookVfx, SilenceSettings, SubtitleStyle,
+            TrailerSettings,
+        };
+        use crate::publish_pack::render_hook_matrix;
+        use crate::renderer::{RenderConfig, RenderControl};
+
+        let ffmpeg = find_ffmpeg().expect("Bundled ffmpeg.exe not found");
+        let tdir = std::env::temp_dir().join(format!("mrz_hmat_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tdir);
+        std::fs::create_dir_all(&tdir).unwrap();
+        let inp = tdir.join("src.mp4");
+
+        let mut gen = Command::new(&ffmpeg);
+        no_window(&mut gen);
+        assert!(gen
+            .args([
+                "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=24:d=1.6",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.6",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest", &inp.to_string_lossy(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success());
+
+        let meta = probe_video(&inp.to_string_lossy()).unwrap();
+        let clip = ClipItem {
+            id: "hm1".into(),
+            title: "Hook".into(),
+            start: 0.0,
+            end: 1.5,
+            score: 95.0,
+            reason: "test".into(),
+            selected: true,
+        };
+        let cfg = RenderConfig {
+            project: meta,
+            clips: vec![clip.clone()],
+            crop: CropSettings::default(),
+            effects: EffectsSettings::default(),
+            audio: AudioSettings::default(),
+            silence: SilenceSettings::default(),
+            trailer: TrailerSettings::default(),
+            subtitles: SubtitleStyle::default(),
+            words: Vec::new(),
+            metadata_comment: None,
+        };
+        let matrix = HookMatrixSettings {
+            variants: vec![
+                HookVariant {
+                    label: "VarA".into(),
+                    banner_text: "HOOK A".into(),
+                    hook_vfx: HookVfx::ZoomBlur,
+                    banner_style: BannerStyle::YellowBox,
+                },
+                HookVariant {
+                    label: "VarB".into(),
+                    banner_text: "HOOK B".into(),
+                    hook_vfx: HookVfx::WhiteFlash,
+                    banner_style: BannerStyle::RedBox,
+                },
+            ],
+            micro_uniquify: true,
+        };
+
+        let job_id = format!("thmat{}", std::process::id());
+        let outs = render_hook_matrix(&job_id, &clip, &cfg, &matrix, &RenderControl::default(), &mut |_, _| {})
+            .expect("render_hook_matrix failed");
+        assert_eq!(outs.len(), 2);
+        let b1 = std::fs::read(output_dir().join(&outs[0])).unwrap();
+        let b2 = std::fs::read(output_dir().join(&outs[1])).unwrap();
+        assert_ne!(b1, b2, "Unique A/B variants must produce distinct output files");
+
+        for o in &outs {
+            let _ = std::fs::remove_file(output_dir().join(o));
+        }
+        let _ = std::fs::remove_dir_all(work_dir().join(&job_id));
+        let _ = std::fs::remove_dir_all(&tdir);
+    }
+
+    #[test]
+    fn test_anti_compression_and_reaction_cam_render() {
+        use crate::models::{
+            AudioSettings, CameraCue, ClipItem, CropMode, CropSettings, EffectsSettings,
+            ReactionShot, SilenceSettings, SubtitleStyle, TrailerSettings,
+        };
+        use crate::renderer::{render_clip_internal, RenderConfig};
+
+        let ffmpeg = find_ffmpeg().expect("Bundled ffmpeg.exe not found");
+        let tdir = std::env::temp_dir().join(format!("mrz_rcam_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tdir);
+        std::fs::create_dir_all(&tdir).unwrap();
+        let inp = tdir.join("stream_src.mp4");
+
+        let mut gen = Command::new(&ffmpeg);
+        no_window(&mut gen);
+        assert!(gen
+            .args([
+                "-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=24:d=2.4",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.4",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest", &inp.to_string_lossy(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success());
+
+        let meta = probe_video(&inp.to_string_lossy()).unwrap();
+        let clip = ClipItem {
+            id: "rc1".into(),
+            title: "Stream".into(),
+            start: 0.0,
+            end: 2.2,
+            score: 92.0,
+            reason: "test".into(),
+            selected: true,
+        };
+        let mut crop = CropSettings::default();
+        crop.mode = CropMode::StreamerLayout;
+        crop.streamer.smart_switch = true;
+        crop.streamer.transition_cut = false;
+        crop.streamer.transition_duration = 0.2;
+        crop.streamer.camera_cues = vec![
+            CameraCue { start: 0.0, end: 1.1, shot: ReactionShot::Split },
+            CameraCue { start: 1.1, end: 2.2, shot: ReactionShot::WebcamFocus },
+        ];
+
+        let mut fx = EffectsSettings::default();
+        fx.anti_compression = true;
+
+        let cfg = RenderConfig {
+            project: meta,
+            clips: vec![clip.clone()],
+            crop,
+            effects: fx,
+            audio: AudioSettings::default(),
+            silence: SilenceSettings::default(),
+            trailer: TrailerSettings::default(),
+            subtitles: SubtitleStyle::default(),
+            words: Vec::new(),
+            metadata_comment: None,
+        };
+
+        let out_mp4 = tdir.join("rcam_out.mp4");
+        let job_id = format!("trcam{}", std::process::id());
+        let (_nm, dur) = render_clip_internal(
+            &job_id,
+            1,
+            &clip,
+            &cfg,
+            Some(&out_mp4),
+            true,
+            false,
+            None,
+            &mut |_, _| {},
+        )
+        .expect("Streamer reaction-cam + anti_compression render failed");
+        assert!(out_mp4.is_file() && dur > 1.5);
+        let probed = probe_video(&out_mp4.to_string_lossy()).unwrap();
+        assert_eq!(probed.width, 1080);
+        assert_eq!(probed.height, 1920);
+
+        let _ = std::fs::remove_dir_all(work_dir().join(&job_id));
+        let _ = std::fs::remove_dir_all(&tdir);
     }
 }

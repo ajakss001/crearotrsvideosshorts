@@ -9,7 +9,11 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, Key, RichText, Rounding, Stroke, Vec2};
 
-use crate::audio_sfx::{play_sfx_preview, SFX_CATALOG};
+use crate::audio_sfx::{
+    detect_music_key_and_bpm, generate_auto_foley_markers, play_sfx_preview, MusicalAnalysis,
+    SFX_CATALOG,
+};
+use crate::edit_dna::{analyze_edit_dna, apply_edit_dna};
 use crate::ffmpeg::{
     cleanup_temp_work_dirs, detect_music_beats, find_ffmpeg, no_window, nvenc_available,
     output_dir, probe_video,
@@ -17,23 +21,32 @@ use crate::ffmpeg::{
 use crate::highlights::{analyze_hook_native, analyze_video_streaming};
 use crate::license::{self, LicenseState};
 use crate::models::{
-    AnalyzePreset, AspectRatio, AudioPreset, AudioSettings, BannerStyle, CapcutFilter, ClipItem, CompressorMode,
-    CropMode, CropSettings, EffectsSettings, HookReport, HookVfx, LumetriPreset, ProjectMeta,
-    SfxMarker, SilenceSettings, SpeedRampMode, SubtitleStyle, SubtitleWord, TextAnimation,
-    TrailerSettings, TrailerTransition, UserPreset,
+    AnalyzePreset, AspectRatio, AudioPreset, AudioSettings, BannerStyle, CameraCue, CapcutFilter,
+    ClipItem, CompressorMode, CropMode, CropSettings, EditDnaProfile, EditVersionSlot,
+    EffectsSettings, FeedPreviewMode, HookMatrixSettings, HookReport, HookVariant, HookVfx,
+    LumetriPreset, ProjectMeta, PublishPackOptions, ReactionShot, SfxMarker, SilenceSettings,
+    SpeedRampMode, SubtitleStyle, SubtitleWord, TextAnimation, TrailerSettings,
+    TrailerTransition, UserPreset,
 };
 use crate::player::NativePlayer;
 use crate::projects::{
     self, generate_thumbnail_async, load_project, new_project_id, projects_dir,
     relink_project_video, save_project, thumb_path_in, ProjectRecord, ProjectSummary,
 };
+use crate::reaction_cam::analyze_reaction_camera;
 use crate::recovery::{
     self, format_relative_age, load_snapshot, reason_badge, recovery_dir, unix_now,
     update_panic_mirror, BackupEntry, ProjectSnapshot,
 };
-use crate::renderer::{spawn_render_job, RenderConfig, RenderControl, RenderJobState};
+use crate::renderer::{
+    spawn_hook_matrix_job, spawn_publish_pack_job, spawn_render_job, RenderConfig, RenderControl,
+    RenderJobState,
+};
 use crate::storage::{
     clear_cache, clear_exports, format_bytes, scan_storage_stats, StorageStats,
+};
+use crate::style_pack::{
+    export_style_pack, import_style_pack, StylePackMetadata, StylePackPayload,
 };
 use crate::theme::{
     accent_cta_button, apply_pro_theme, collapsible_card, format_timecode, ghost_button,
@@ -46,6 +59,9 @@ use crate::theme::{
 use crate::timeline::TimelineWidget;
 use crate::updater::{
     check_for_updates_async, download_and_apply_update_async, UpdateProgress, APP_VERSION,
+};
+use crate::watcher::{
+    detect_default_replay_dirs, CapturedReplay, ReplayWatcher, WatcherConfig,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,6 +77,7 @@ pub enum InspectorTab {
     Text,
     Audio,
     HookAi,
+    ProAi,
 }
 
 pub struct ShortCutApp {
@@ -134,6 +151,30 @@ pub struct ShortCutApp {
     show_license: bool,
     license_key_input: String,
     license_error: Option<String>,
+
+    version_slots: Vec<EditVersionSlot>,
+    active_version_slot: usize,
+    feed_preview_mode: FeedPreviewMode,
+    compression_sim: bool,
+    mute_test_until: Option<Instant>,
+    hook_matrix: HookMatrixSettings,
+    publish_pack: PublishPackOptions,
+    edit_dna: Option<EditDnaProfile>,
+    dna_analyzing: bool,
+    dna_pending: Arc<Mutex<Option<Result<EditDnaProfile, String>>>>,
+    dna_match_rhythm: bool,
+    cam_analyzing: bool,
+    cam_pending: Arc<Mutex<Option<Result<Vec<CameraCue>, String>>>>,
+    key_analyzing: bool,
+    key_pending: Arc<Mutex<Option<Result<MusicalAnalysis, String>>>>,
+    replay_watcher: ReplayWatcher,
+    watcher_cfg: WatcherConfig,
+    captured_replays: Vec<CapturedReplay>,
+    show_hunter: bool,
+    pending_auto_export: bool,
+    pack_name: String,
+    pack_author: String,
+    pack_desc: String,
 }
 
 impl ShortCutApp {
@@ -150,6 +191,13 @@ impl ShortCutApp {
         let now = Instant::now();
         let license_state = license::load_current_license();
         let projects_list = projects::list_projects();
+        let watcher_cfg = WatcherConfig::default();
+        let replay_watcher = ReplayWatcher::new(watcher_cfg.clone());
+        let version_slots = vec![
+            EditVersionSlot::default_named("A"),
+            EditVersionSlot::default_named("B"),
+            EditVersionSlot::default_named("C"),
+        ];
 
         let mut app = Self {
             project: None,
@@ -213,6 +261,29 @@ impl ShortCutApp {
             show_license: false,
             license_key_input: String::new(),
             license_error: None,
+            version_slots,
+            active_version_slot: 0,
+            feed_preview_mode: FeedPreviewMode::Off,
+            compression_sim: false,
+            mute_test_until: None,
+            hook_matrix: HookMatrixSettings::default(),
+            publish_pack: PublishPackOptions::default(),
+            edit_dna: None,
+            dna_analyzing: false,
+            dna_pending: Arc::new(Mutex::new(None)),
+            dna_match_rhythm: false,
+            cam_analyzing: false,
+            cam_pending: Arc::new(Mutex::new(None)),
+            key_analyzing: false,
+            key_pending: Arc::new(Mutex::new(None)),
+            replay_watcher,
+            watcher_cfg,
+            captured_replays: Vec::new(),
+            show_hunter: false,
+            pending_auto_export: false,
+            pack_name: "My Morozov Pack".to_string(),
+            pack_author: "Morozov Creator".to_string(),
+            pack_desc: "Фирменный стиль (цвет + звук + титры)".to_string(),
         };
 
         if rec.crashed {
@@ -296,10 +367,56 @@ impl ShortCutApp {
         }
     }
 
-    fn build_snapshot(&self, reason: &str) -> Option<ProjectSnapshot> {
+    fn sync_active_slot_from_ui(&mut self) {
+        if self.version_slots.len() < 3 {
+            self.version_slots = vec![
+                EditVersionSlot::default_named("A"),
+                EditVersionSlot::default_named("B"),
+                EditVersionSlot::default_named("C"),
+            ];
+            self.active_version_slot = 0;
+        }
+        let idx = self.active_version_slot.min(self.version_slots.len() - 1);
+        let slot = &mut self.version_slots[idx];
+        slot.crop = self.crop.clone();
+        slot.effects = self.effects.clone();
+        slot.audio = self.audio.clone();
+        slot.silence = self.silence.clone();
+        slot.trailer = self.trailer.clone();
+        slot.subtitles = self.subtitles.clone();
+    }
+
+    fn switch_version_slot(&mut self, next_idx: usize) {
+        self.sync_active_slot_from_ui();
+        if next_idx >= self.version_slots.len() || next_idx == self.active_version_slot {
+            return;
+        }
+        self.active_version_slot = next_idx;
+        let slot = self.version_slots[next_idx].clone();
+        self.crop = slot.crop;
+        self.effects = slot.effects;
+        self.audio = slot.audio;
+        self.silence = slot.silence;
+        self.trailer = slot.trailer;
+        self.subtitles = slot.subtitles;
+        self.show_toast(format!("Переключено на версию {}", slot.name), false);
+    }
+
+    fn apply_style_pack_payload(&mut self, p: StylePackPayload) {
+        self.crop = p.crop;
+        self.effects = p.effects;
+        self.audio = p.audio;
+        self.silence = p.silence;
+        self.trailer = p.trailer;
+        self.subtitles = p.subtitles;
+        self.sync_active_slot_from_ui();
+    }
+
+    fn build_snapshot(&mut self, reason: &str) -> Option<ProjectSnapshot> {
+        self.sync_active_slot_from_ui();
         let project = self.project.as_ref()?.clone();
         Some(ProjectSnapshot {
-            version: 1,
+            version: 2,
             saved_at_unix: unix_now(),
             reason: reason.to_string(),
             project,
@@ -318,6 +435,8 @@ impl ShortCutApp {
             music_beats: self.music_beats.clone(),
             loop_clip: self.loop_clip,
             show_safe_zone: self.show_safe_zone,
+            version_slots: self.version_slots.clone(),
+            active_version_slot: self.active_version_slot,
         })
     }
 
@@ -349,6 +468,25 @@ impl ShortCutApp {
         self.music_beats = snap.music_beats;
         self.loop_clip = snap.loop_clip;
         self.show_safe_zone = snap.show_safe_zone;
+        if snap.version_slots.len() >= 3 {
+            self.version_slots = snap.version_slots;
+            self.active_version_slot = snap.active_version_slot.min(self.version_slots.len() - 1);
+        } else {
+            self.version_slots = vec![
+                EditVersionSlot {
+                    name: "A".to_string(),
+                    crop: self.crop.clone(),
+                    effects: self.effects.clone(),
+                    audio: self.audio.clone(),
+                    silence: self.silence.clone(),
+                    trailer: self.trailer.clone(),
+                    subtitles: self.subtitles.clone(),
+                },
+                EditVersionSlot::default_named("B"),
+                EditVersionSlot::default_named("C"),
+            ];
+            self.active_version_slot = 0;
+        }
         self.hook_report = None;
         self.last_saved_unix = Some(saved_ts);
         self.last_autosave_at = Instant::now();
@@ -597,11 +735,115 @@ impl ShortCutApp {
             trailer: self.trailer.clone(),
             subtitles: self.subtitles.clone(),
             words: self.words.clone(),
+            metadata_comment: None,
         };
         let ctrl = RenderControl::new(Some(ctx.clone()));
         self.render_ctrl = Some(ctrl.clone());
         self.trigger_autosave("autosave", true);
         spawn_render_job(cfg, Arc::clone(&self.render_state), ctrl);
+    }
+
+    fn active_or_first_clip(&self, meta: &ProjectMeta) -> ClipItem {
+        self.active_clip_idx
+            .and_then(|i| self.clips.get(i).cloned())
+            .or_else(|| self.clips.first().cloned())
+            .unwrap_or_else(|| ClipItem {
+                id: "clip_1".to_string(),
+                title: "Клип #1".to_string(),
+                start: 0.0,
+                end: meta.duration.min(30.0).max(1.0),
+                score: 90.0,
+                reason: "Выделенный клип".to_string(),
+                selected: true,
+            })
+    }
+
+    fn start_publish_pack(&mut self, ctx: &egui::Context) {
+        if !self.license_state.is_active() {
+            self.show_license = true;
+            self.show_toast("Активируйте Morozov Studio Pro для экспорта пакета", true);
+            return;
+        }
+        let Some(meta) = self.project.clone() else {
+            self.show_toast("Сначала откройте видеофайл.", true);
+            return;
+        };
+        if self.render_state.lock().map(|s| s.running).unwrap_or(false) {
+            return;
+        }
+        let clip = self.active_or_first_clip(&meta);
+        if let Ok(mut st) = self.render_state.lock() {
+            st.running = true;
+            st.progress = 1.0;
+            st.message = "Запуск 1-проходного пакета публикации...".to_string();
+            st.outputs.clear();
+            st.error = None;
+        }
+        let cfg = RenderConfig {
+            project: meta,
+            clips: self.clips.clone(),
+            crop: self.crop.clone(),
+            effects: self.effects.clone(),
+            audio: self.audio.clone(),
+            silence: self.silence.clone(),
+            trailer: self.trailer.clone(),
+            subtitles: self.subtitles.clone(),
+            words: self.words.clone(),
+            metadata_comment: None,
+        };
+        let ctrl = RenderControl::new(Some(ctx.clone()));
+        self.render_ctrl = Some(ctrl.clone());
+        spawn_publish_pack_job(
+            cfg,
+            clip,
+            self.publish_pack.clone(),
+            Arc::clone(&self.render_state),
+            ctrl,
+        );
+    }
+
+    fn start_hook_matrix(&mut self, ctx: &egui::Context) {
+        if !self.license_state.is_active() {
+            self.show_license = true;
+            self.show_toast("Активируйте Morozov Studio Pro для экспорта Хук-Матрицы", true);
+            return;
+        }
+        let Some(meta) = self.project.clone() else {
+            self.show_toast("Сначала откройте видеофайл.", true);
+            return;
+        };
+        if self.render_state.lock().map(|s| s.running).unwrap_or(false) {
+            return;
+        }
+        let clip = self.active_or_first_clip(&meta);
+        if let Ok(mut st) = self.render_state.lock() {
+            st.running = true;
+            st.progress = 1.0;
+            st.message = "Запуск A/B Хук-Матрицы...".to_string();
+            st.outputs.clear();
+            st.error = None;
+        }
+        let cfg = RenderConfig {
+            project: meta,
+            clips: self.clips.clone(),
+            crop: self.crop.clone(),
+            effects: self.effects.clone(),
+            audio: self.audio.clone(),
+            silence: self.silence.clone(),
+            trailer: self.trailer.clone(),
+            subtitles: self.subtitles.clone(),
+            words: self.words.clone(),
+            metadata_comment: None,
+        };
+        let ctrl = RenderControl::new(Some(ctx.clone()));
+        self.render_ctrl = Some(ctrl.clone());
+        spawn_hook_matrix_job(
+            cfg,
+            clip,
+            self.hook_matrix.clone(),
+            Arc::clone(&self.render_state),
+            ctrl,
+        );
     }
 
     fn handle_hotkeys(&mut self, ctx: &egui::Context) {
@@ -699,6 +941,69 @@ impl eframe::App for ShortCutApp {
         if let Some(st) = self.storage_stats_pending.lock().ok().and_then(|mut g| g.take()) {
             self.cached_storage = Some(st);
         }
+        // Poll Replay Hunter captured files
+        let new_replays = self.replay_watcher.take_new_events();
+        if !new_replays.is_empty() {
+            let mut last_path: Option<PathBuf> = None;
+            let mut last_name = String::new();
+            for ev in new_replays {
+                last_path = Some(ev.path.clone());
+                last_name = ev.filename.clone();
+                self.captured_replays.insert(0, ev);
+            }
+            self.captured_replays.truncate(50);
+            self.show_toast(format!("Пойман откат: {last_name}"), false);
+            if self.watcher_cfg.auto_open {
+                if let Some(p) = last_path {
+                    self.pending_auto_export = self.watcher_cfg.auto_export;
+                    self.open_video_path(p, ctx);
+                }
+            }
+        }
+        // Poll Edit DNA, Reaction Camera AI, Musical Key/BPM
+        if let Some(res) = self.dna_pending.lock().ok().and_then(|mut g| g.take()) {
+            self.dna_analyzing = false;
+            match res {
+                Ok(dna) => {
+                    self.edit_dna = Some(dna);
+                    self.show_toast("Edit DNA референса извлечён", false);
+                }
+                Err(e) => self.show_toast(format!("Edit DNA: {e}"), true),
+            }
+        }
+        if let Some(res) = self.cam_pending.lock().ok().and_then(|mut g| g.take()) {
+            self.cam_analyzing = false;
+            match res {
+                Ok(cues) => {
+                    let n = cues.len();
+                    self.crop.streamer.camera_cues = cues;
+                    self.show_toast(format!("Авто-Режиссёр: найдено {n} сцен смены ракурса"), false);
+                }
+                Err(e) => self.show_toast(format!("Авто-Режиссёр: {e}"), true),
+            }
+        }
+        if let Some(res) = self.key_pending.lock().ok().and_then(|mut g| g.take()) {
+            self.key_analyzing = false;
+            match res {
+                Ok(ma) => {
+                    self.audio.tuned_sfx_root_hz = ma.root_hz;
+                    self.audio.tuned_sfx_bpm = ma.bpm;
+                    self.audio.tuned_sfx_key_label = format!("{} • {:.0} BPM", ma.key_label, ma.bpm);
+                    self.show_toast(format!("Тональность: {} ({:.0} BPM)", ma.key_label, ma.bpm), false);
+                }
+                Err(e) => self.show_toast(format!("Анализ тональности: {e}"), true),
+            }
+        }
+        // Expire 1.5s Mute-Scroll Test smoothly
+        if let Some(until) = self.mute_test_until {
+            if Instant::now() >= until {
+                self.mute_test_until = None;
+                self.player.stop();
+                self.show_toast("Mute-Scroll тест 1.5с завершён", false);
+            } else {
+                ctx.request_repaint();
+            }
+        }
         // 1. Poll background analysis, music beats & hook audit results
         if self.analyzing {
             let taken = self.analyze_pending.lock().ok().and_then(|mut g| g.take());
@@ -711,6 +1016,12 @@ impl eframe::App for ShortCutApp {
                 }
                 self.sync_current_project_record(Some(ctx));
                 self.trigger_autosave("autosave", false);
+                if self.pending_auto_export {
+                    self.pending_auto_export = false;
+                    if self.license_state.is_active() {
+                        self.start_export(ctx);
+                    }
+                }
             }
         }
 
@@ -800,6 +1111,16 @@ impl eframe::App for ShortCutApp {
                     }
 
                     if self.view == AppView::Editor {
+                        ui.add_space(6.0);
+                        for slot_idx in 0..3 {
+                            let lbl = self.version_slots.get(slot_idx).map(|s| s.name.as_str()).unwrap_or("A");
+                            if ghost_toggle(ui, self.active_version_slot == slot_idx, lbl)
+                                .on_hover_text(format!("Версия монтажа {lbl} (A/B/C внутри проекта)"))
+                                .clicked()
+                            {
+                                self.switch_version_slot(slot_idx);
+                            }
+                        }
                         if let Some(ref meta) = self.project {
                             ui.add_space(4.0);
                             ui.label(
@@ -837,7 +1158,7 @@ impl eframe::App for ShortCutApp {
                         if ghost_button(ui, "?").on_hover_text("Горячие клавиши").clicked() {
                             self.show_hotkeys = !self.show_hotkeys;
                         }
-                        if self.view == AppView::Editor && ghost_button(ui, "Пресеты").clicked() {
+                        if self.view == AppView::Editor && ghost_button(ui, "Пакеты").on_hover_text("Пресеты и шифрованные .mrzpack").clicked() {
                             self.show_presets = !self.show_presets;
                         }
                         if ghost_button(ui, "Бэкапы").clicked() {
@@ -845,6 +1166,29 @@ impl eframe::App for ShortCutApp {
                             if self.show_backups {
                                 self.backup_list = recovery::list_backups();
                             }
+                        }
+
+                        // Replay Hunter Button
+                        let hunt_cnt = self.captured_replays.len();
+                        let hunt_lbl = if hunt_cnt > 0 {
+                            format!("● Охотник ({hunt_cnt})")
+                        } else if self.watcher_cfg.enabled {
+                            "● Охотник".to_string()
+                        } else {
+                            "Охотник".to_string()
+                        };
+                        let hunt_col = if hunt_cnt > 0 {
+                            STATUS_AMBER
+                        } else if self.watcher_cfg.enabled {
+                            STATUS_GREEN
+                        } else {
+                            TEXT_SECONDARY
+                        };
+                        if ghost_button_tinted(ui, &hunt_lbl, hunt_col)
+                            .on_hover_text("Перехват откатов OBS / NVIDIA ShadowPlay")
+                            .clicked()
+                        {
+                            self.show_hunter = !self.show_hunter;
                         }
 
                         // License Pill
@@ -1165,17 +1509,19 @@ impl eframe::App for ShortCutApp {
                         (InspectorTab::ColorFx, "Цвет"),
                         (InspectorTab::Text, "Текст"),
                         (InspectorTab::Audio, "Звук"),
-                        (InspectorTab::HookAi, "Хук AI"),
+                        (InspectorTab::HookAi, "Хук"),
+                        (InspectorTab::ProAi, "Pro AI"),
                     ],
                 );
                 ui.add_space(8.0);
 
                 egui::ScrollArea::vertical().id_salt("inspector_scroll").show(ui, |ui| match self.tab {
-                    InspectorTab::Frame => self.ui_tab_frame(ui),
+                    InspectorTab::Frame => self.ui_tab_frame(ui, ctx),
                     InspectorTab::ColorFx => self.ui_tab_color(ui),
                     InspectorTab::Text => self.ui_tab_text(ui),
                     InspectorTab::Audio => self.ui_tab_audio(ui, ctx),
                     InspectorTab::HookAi => self.ui_tab_hook(ui, ctx),
+                    InspectorTab::ProAi => self.ui_tab_pro_ai(ui, ctx),
                 });
             });
 
@@ -1218,6 +1564,15 @@ impl eframe::App for ShortCutApp {
                         .map(|c| format!("{}  ({:.1}с)", c.title, c.end - c.start))
                         .unwrap_or_else(|| "Монитор".to_string());
                     ui.label(RichText::new(title).strong().size(13.0).color(TEXT_PRIMARY));
+                    ui.label(
+                        RichText::new(format!(
+                            "• {} • {}",
+                            self.crop.aspect_ratio.label(),
+                            self.crop.mode.label()
+                        ))
+                        .size(11.5)
+                        .color(TEXT_MUTED),
+                    );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ghost_toggle(ui, self.bypass, "До / После (B)").clicked() {
@@ -1226,15 +1581,33 @@ impl eframe::App for ShortCutApp {
                         if ghost_toggle(ui, self.show_safe_zone, "Сетка 9:16").clicked() {
                             self.show_safe_zone = !self.show_safe_zone;
                         }
-                        ui.label(
-                            RichText::new(format!(
-                                "{}  •  {}",
-                                self.crop.aspect_ratio.label(),
-                                self.crop.mode.label()
-                            ))
-                            .size(11.5)
-                            .color(TEXT_MUTED),
-                        );
+                        if ghost_toggle(ui, self.compression_sim, "Сжатие").on_hover_text("Превью сжатия TikTok + Анти-мыло").clicked() {
+                            self.compression_sim = !self.compression_sim;
+                        }
+                        if ghost_toggle(ui, self.feed_preview_mode != FeedPreviewMode::Off, self.feed_preview_mode.label())
+                            .on_hover_text("Симулятор интерфейса TikTok / Shorts / Reels")
+                            .clicked()
+                        {
+                            self.feed_preview_mode = self.feed_preview_mode.next();
+                        }
+                        let mute_active = self.mute_test_until.is_some();
+                        if ghost_toggle(ui, mute_active, "🔇 1.5с")
+                            .on_hover_text("Mute-Scroll тест: первые 1.8с без звука")
+                            .clicked()
+                        {
+                            if mute_active {
+                                self.mute_test_until = None;
+                                self.player.stop();
+                            } else if let Some(ref meta) = self.project.clone() {
+                                let (cs, ce) = self
+                                    .active_clip_idx
+                                    .and_then(|ix| self.clips.get(ix))
+                                    .map(|c| (c.start, c.end))
+                                    .unwrap_or((0.0, meta.duration));
+                                self.mute_test_until = Some(Instant::now() + Duration::from_millis(1800));
+                                self.player.toggle_play(meta, cs, ce, false, cs, self.effects.speed, 0.0, ctx);
+                            }
+                        }
                     });
                 });
                 ui.add_space(6.0);
@@ -1242,6 +1615,9 @@ impl eframe::App for ShortCutApp {
                 // Monitor Canvas / Drop-Zone
                 let tl_reserve = if self.active_clip_idx.is_some() { 216.0_f32 } else { 186.0_f32 };
                 let mon_h = (ui.available_height() - tl_reserve).max(220.0);
+                let mute_rem = self
+                    .mute_test_until
+                    .map(|u| u.saturating_duration_since(Instant::now()).as_secs_f32());
                 let mut mon_open_clicked = false;
                 ui.allocate_ui_with_layout(
                     Vec2::new(ui.available_width(), mon_h),
@@ -1253,6 +1629,9 @@ impl eframe::App for ShortCutApp {
                             &mut self.effects,
                             self.bypass,
                             self.show_safe_zone,
+                            self.feed_preview_mode,
+                            mute_rem,
+                            self.compression_sim,
                         );
                     },
                 );
@@ -1440,6 +1819,7 @@ impl eframe::App for ShortCutApp {
                     &self.waveform_peaks,
                     &self.music_beats,
                     &self.audio.sfx_markers,
+                    &self.crop.streamer.camera_cues,
                 );
                 if seeked {
                     if let Some(ref meta) = self.project {
@@ -1476,49 +1856,188 @@ impl eframe::App for ShortCutApp {
         // --- MODALS & TOASTS ---
         if self.show_presets {
             let mut open = self.show_presets;
-            egui::Window::new("Мои пресеты (Стиль + Звук + Текст)")
+            egui::Window::new("Пресеты и Стиль-паки (.mrzpack)")
                 .collapsible(false)
-                .resizable(false)
+                .default_width(450.0)
                 .open(&mut open)
                 .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.text_edit_singleline(&mut self.new_preset_name);
-                        if ui.button("Сохранить").clicked() && !self.new_preset_name.trim().is_empty() {
-                            self.user_presets.insert(0, UserPreset {
-                                name: self.new_preset_name.trim().to_string(),
-                                crop: self.crop.clone(),
-                                effects: self.effects.clone(),
-                                audio: self.audio.clone(),
-                                trailer: self.trailer.clone(),
+                    section_card(ui, "ЛОКАЛЬНЫЕ ПРЕСЕТЫ", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.text_edit_singleline(&mut self.new_preset_name);
+                            if secondary_button(ui, "Сохранить").clicked() && !self.new_preset_name.trim().is_empty() {
+                                self.user_presets.insert(0, UserPreset {
+                                    name: self.new_preset_name.trim().to_string(),
+                                    crop: self.crop.clone(),
+                                    effects: self.effects.clone(),
+                                    audio: self.audio.clone(),
+                                    trailer: self.trailer.clone(),
+                                });
+                                save_user_presets(&self.user_presets);
+                                self.new_preset_name.clear();
+                            }
+                        });
+                        ui.add_space(4.0);
+                        let mut apply_p = None;
+                        let mut del_p = None;
+                        for (i, up) in self.user_presets.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(&up.name);
+                                if ui.small_button("Применить").clicked() { apply_p = Some(i); }
+                                if ui.small_button("✕").clicked() { del_p = Some(i); }
                             });
+                        }
+                        if let Some(i) = apply_p {
+                            let p = self.user_presets[i].clone();
+                            self.crop = p.crop;
+                            self.effects = p.effects;
+                            self.audio = p.audio;
+                            self.trailer = p.trailer;
+                            self.sync_active_slot_from_ui();
+                            self.show_toast(format!("Применён пресет «{}»", p.name), false);
+                        }
+                        if let Some(i) = del_p {
+                            self.user_presets.remove(i);
                             save_user_presets(&self.user_presets);
-                            self.new_preset_name.clear();
                         }
                     });
-                    ui.separator();
-                    let mut apply_p = None;
-                    let mut del_p = None;
-                    for (i, up) in self.user_presets.iter().enumerate() {
+
+                    section_card(ui, "ПРОДАВАЕМЫЕ СТИЛЬ-ПАКИ .MRZPACK (AEAD)", |ui| {
+                        ui.label(RichText::new("Упакуйте цвет + звук + шрифты + титры в 1 зашифрованный файл.").size(11.5).color(TEXT_MUTED));
+                        ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ui.label(&up.name);
-                            if ui.small_button("Применить").clicked() { apply_p = Some(i); }
-                            if ui.small_button("✕").clicked() { del_p = Some(i); }
+                            ui.label("Название:");
+                            ui.text_edit_singleline(&mut self.pack_name);
                         });
-                    }
-                    if let Some(i) = apply_p {
-                        let p = self.user_presets[i].clone();
-                        self.crop = p.crop;
-                        self.effects = p.effects;
-                        self.audio = p.audio;
-                        self.trailer = p.trailer;
-                        self.show_toast(format!("Применён пресет «{}»", p.name), false);
-                    }
-                    if let Some(i) = del_p {
-                        self.user_presets.remove(i);
-                        save_user_presets(&self.user_presets);
-                    }
+                        ui.horizontal(|ui| {
+                            ui.label("Автор:");
+                            ui.text_edit_singleline(&mut self.pack_author);
+                        });
+                        ui.horizontal(|ui| {
+                            if accent_cta_button(ui, "Экспорт .mrzpack", true).clicked() {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .set_file_name(&format!("{}.mrzpack", self.pack_name.trim().replace(' ', "_")))
+                                    .add_filter("Morozov Style Pack", &["mrzpack"])
+                                    .save_file()
+                                {
+                                    let meta = StylePackMetadata {
+                                        name: self.pack_name.trim().to_string(),
+                                        author: self.pack_author.trim().to_string(),
+                                        description: self.pack_desc.trim().to_string(),
+                                        created_unix: unix_now(),
+                                        app_version: APP_VERSION.to_string(),
+                                    };
+                                    let payload = StylePackPayload {
+                                        crop: self.crop.clone(),
+                                        effects: self.effects.clone(),
+                                        audio: self.audio.clone(),
+                                        silence: self.silence.clone(),
+                                        trailer: self.trailer.clone(),
+                                        subtitles: self.subtitles.clone(),
+                                    };
+                                    match export_style_pack(&path, meta, &payload) {
+                                        Ok(()) => self.show_toast("Стиль-пак .mrzpack сохранён", false),
+                                        Err(e) => self.show_toast(e, true),
+                                    }
+                                }
+                            }
+                            if secondary_button(ui, "Импорт .mrzpack").clicked() {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("Morozov Style Pack", &["mrzpack"])
+                                    .pick_file()
+                                {
+                                    match import_style_pack(&path) {
+                                        Ok((meta, payload)) => {
+                                            self.apply_style_pack_payload(payload);
+                                            self.show_toast(format!("Загружен пак «{}» (автор: {})", meta.name, meta.author), false);
+                                        }
+                                        Err(e) => self.show_toast(e, true),
+                                    }
+                                }
+                            }
+                        });
+                    });
                 });
             self.show_presets = open;
+        }
+
+        if self.show_hunter {
+            let mut open = self.show_hunter;
+            let mut cfg_dirty = false;
+            let mut open_replay: Option<PathBuf> = None;
+            egui::Window::new("Охотник за клипами (OBS / ShadowPlay)")
+                .collapsible(false)
+                .default_width(500.0)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    section_card(ui, "СЛЕЖЕНИЕ ЗА ОТКАТАМИ (0% CPU)", |ui| {
+                        if ui.checkbox(&mut self.watcher_cfg.enabled, "Включить автоматический перехват новых откатов").changed() {
+                            cfg_dirty = true;
+                        }
+                        if ui.checkbox(&mut self.watcher_cfg.auto_open, "Мгновенно открывать новый откат в редакторе").changed() {
+                            cfg_dirty = true;
+                        }
+                        if ui.checkbox(&mut self.watcher_cfg.auto_export, "Авто-экспорт после анализа (если активирован PRO)").changed() {
+                            cfg_dirty = true;
+                        }
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Папка мониторинга:").size(11.5).color(TEXT_MUTED));
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(self.watcher_cfg.watch_dir.to_string_lossy().as_ref())
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(TEXT_PRIMARY),
+                            );
+                            if secondary_button(ui, "Выбрать папку...").clicked() {
+                                if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                                    self.watcher_cfg.watch_dir = d;
+                                    cfg_dirty = true;
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for (lbl, p) in detect_default_replay_dirs() {
+                                if ghost_button(ui, &lbl).clicked() {
+                                    self.watcher_cfg.watch_dir = p;
+                                    cfg_dirty = true;
+                                }
+                            }
+                        });
+                    });
+
+                    section_card(ui, "ПОЙМАННЫЕ ОТКАТЫ", |ui| {
+                        if self.captured_replays.is_empty() {
+                            ui.label(RichText::new("Пока нет новых откатов. Нажмите хоткей записи в OBS или ShadowPlay.").size(12.0).color(TEXT_MUTED));
+                        } else {
+                            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                                for rep in &self.captured_replays {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(&rep.filename).strong().size(12.0));
+                                        ui.label(RichText::new(format_bytes(rep.size_bytes)).monospace().size(11.0).color(TEXT_MUTED));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if secondary_button(ui, "Открыть").clicked() {
+                                                open_replay = Some(rep.path.clone());
+                                            }
+                                        });
+                                    });
+                                }
+                            });
+                            ui.add_space(4.0);
+                            if ghost_button(ui, "Очистить список").clicked() {
+                                self.captured_replays.clear();
+                            }
+                        }
+                    });
+                });
+            self.show_hunter = open;
+            if cfg_dirty {
+                self.replay_watcher.set_config(self.watcher_cfg.clone(), ctx);
+            }
+            if let Some(rp) = open_replay {
+                self.open_video_path(rp, ctx);
+                self.show_hunter = false;
+            }
         }
 
         if self.show_hotkeys {
@@ -2090,15 +2609,16 @@ impl ShortCutApp {
         }
     }
 
-    fn ui_tab_frame(&mut self, ui: &mut egui::Ui) {
+    fn ui_tab_frame(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         section_card(ui, "ФОРМАТ И ТРЕЙЛЕР", |ui| {
             grid_selector(
                 ui,
-                3,
+                2,
                 &mut self.crop.aspect_ratio,
                 &[
                     (AspectRatio::Vertical9x16, "9:16 Shorts"),
                     (AspectRatio::Horizontal16x9, "16:9 YouTube"),
+                    (AspectRatio::Square1x1, "1:1 Квадрат"),
                     (AspectRatio::Cinema239, "2.39:1 Кино"),
                 ],
             );
@@ -2153,11 +2673,61 @@ impl ShortCutApp {
             pro_slider_f32(ui, "Сдвиг по Y", &mut self.crop.y_offset, -1.0..=1.0, "", 2);
             if self.crop.mode == CropMode::StreamerLayout {
                 ui.add_space(4.0);
-                ui.label(RichText::new("Веб-камера Twitch").size(11.5).color(TEXT_SECONDARY));
+                ui.label(RichText::new("Веб-камера + Авто-Режиссёр 2.0").size(11.5).color(TEXT_SECONDARY));
                 pro_slider_f32(ui, "Доля вебки", &mut self.crop.streamer.split_ratio, 0.2..=0.65, "", 2);
                 pro_slider_f32(ui, "Вебка X", &mut self.crop.streamer.webcam_rect.x, 0.0..=0.7, "", 2);
                 pro_slider_f32(ui, "Вебка Y", &mut self.crop.streamer.webcam_rect.y, 0.0..=0.7, "", 2);
                 pro_slider_f32(ui, "Ширина вебки", &mut self.crop.streamer.webcam_rect.w, 0.1..=0.6, "", 2);
+                ui.add_space(4.0);
+                ui.checkbox(&mut self.crop.streamer.smart_switch, "Авто-переключение Вебка ↔ Игра");
+                ui.checkbox(&mut self.crop.streamer.transition_cut, "Резкая склейка (без Crossfade)");
+                ui.horizontal(|ui| {
+                    let btn_lbl = if self.cam_analyzing {
+                        "Анализ ракурсов..."
+                    } else {
+                        "Авто-Режиссёр 2.0 (Анализ)"
+                    };
+                    if ui
+                        .add_enabled(!self.cam_analyzing && self.project.is_some(), egui::Button::new(btn_lbl))
+                        .clicked()
+                    {
+                        if let Some(ref meta) = self.project {
+                            let clip = self.active_or_first_clip(meta);
+                            self.cam_analyzing = true;
+                            let path = meta.path.clone();
+                            let st_cfg = self.crop.streamer.clone();
+                            let pending = Arc::clone(&self.cam_pending);
+                            let ctx_c = ctx.clone();
+                            std::thread::spawn(move || {
+                                let res = analyze_reaction_camera(&path, clip.start, clip.end, &st_cfg);
+                                if let Ok(mut g) = pending.lock() {
+                                    *g = Some(res);
+                                }
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    }
+                    if !self.crop.streamer.camera_cues.is_empty() && ghost_button(ui, "Сбросить").clicked() {
+                        self.crop.streamer.camera_cues.clear();
+                    }
+                });
+                for (i, cue) in self.crop.streamer.camera_cues.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("#{}: {:.1}s – {:.1}s", i + 1, cue.start, cue.end))
+                                .monospace()
+                                .size(11.0)
+                                .color(TEXT_MUTED),
+                        );
+                        if ghost_button(ui, cue.shot.label()).clicked() {
+                            cue.shot = match cue.shot {
+                                ReactionShot::Split => ReactionShot::WebcamFocus,
+                                ReactionShot::WebcamFocus => ReactionShot::GameplayFocus,
+                                ReactionShot::GameplayFocus => ReactionShot::Split,
+                            };
+                        }
+                    });
+                }
             }
         });
 
@@ -2226,6 +2796,9 @@ impl ShortCutApp {
                 ui.checkbox(&mut self.effects.fade_transitions, "Fade In/Out");
                 ui.end_row();
                 ui.checkbox(&mut self.effects.optical_flow_slowmo, "Optical Flow Slow-Mo");
+                ui.checkbox(&mut self.effects.anti_compression, "Анти-мыло (TikTok/Reels)");
+                ui.end_row();
+                ui.checkbox(&mut self.compression_sim, "Превью сжатия соцсетей");
                 ui.label("");
                 ui.end_row();
             });
@@ -2461,6 +3034,66 @@ impl ShortCutApp {
             ui.add_space(6.0);
             pro_slider_f32(ui, "Громкость музыки", &mut self.audio.music_volume, 0.0..=1.0, "", 2);
             pro_slider_f32(ui, "Стерео-ширина", &mut self.audio.music_stereo_width, 0.5..=2.0, "×", 2);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let k_lbl = if self.key_analyzing {
+                    "Анализ тональности..."
+                } else {
+                    "Тональность + BPM"
+                };
+                if ui
+                    .add_enabled(
+                        !self.key_analyzing && self.audio.music_path.is_some(),
+                        egui::Button::new(k_lbl),
+                    )
+                    .clicked()
+                {
+                    if let Some(ref mp) = self.audio.music_path {
+                        self.key_analyzing = true;
+                        let s = mp.clone();
+                        let pend = Arc::clone(&self.key_pending);
+                        let ctx_c = ctx.clone();
+                        std::thread::spawn(move || {
+                            let res = detect_music_key_and_bpm(&s);
+                            if let Ok(mut g) = pend.lock() {
+                                *g = Some(res);
+                            }
+                            ctx_c.request_repaint();
+                        });
+                    }
+                }
+                if ui
+                    .add_enabled(self.project.is_some(), egui::Button::new("Авто-Foley в тон"))
+                    .on_hover_text("Автоматически расставит удары и райзеры по битам в тон трека")
+                    .clicked()
+                {
+                    if let Some(ref meta) = self.project {
+                        let clip = self.active_or_first_clip(meta);
+                        let auto = generate_auto_foley_markers(
+                            clip.start,
+                            clip.end,
+                            !self.effects.banner_text.trim().is_empty(),
+                            &self.music_beats,
+                            &self.waveform_peaks,
+                            meta.duration,
+                        );
+                        let n = auto.len();
+                        self.audio.sfx_markers.extend(auto);
+                        self.show_toast(format!("Добавлено {n} умных SFX маркеров"), false);
+                    }
+                }
+            });
+            if !self.audio.tuned_sfx_key_label.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Синтезатор в тоне: {} ({:.1} Hz)",
+                        self.audio.tuned_sfx_key_label, self.audio.tuned_sfx_root_hz
+                    ))
+                    .size(11.5)
+                    .color(STATUS_GREEN),
+                );
+            }
         });
 
         collapsible_card(ui, "jumpcut", "JUMP-CUT (ВЫРЕЗКА ТИШИНЫ)", false, |ui| {
@@ -2476,7 +3109,7 @@ impl ShortCutApp {
             ui.horizontal_wrapped(|ui| {
                 for &(id, label) in SFX_CATALOG {
                     if ui.small_button(label).clicked() {
-                        play_sfx_preview(id);
+                        play_sfx_preview(id, self.audio.tuned_sfx_root_hz, self.audio.tuned_sfx_bpm);
                         self.audio.sfx_markers.push(SfxMarker {
                             id: format!("sfx_{}", self.audio.sfx_markers.len() + 1),
                             name: id.to_string(),
@@ -2596,6 +3229,175 @@ impl ShortCutApp {
                         .color(TEXT_MUTED),
                 );
             }
+        });
+    }
+
+    fn ui_tab_pro_ai(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let is_rendering = self.render_state.lock().map(|s| s.running).unwrap_or(false);
+
+        section_card(ui, "EDIT DNA — КЛОНИРОВАНИЕ СТИЛЯ", |ui| {
+            ui.label(
+                RichText::new("Выберите любой референс — движок снимет ритм склеек, цвет и звук 100% офлайн.")
+                    .size(11.5)
+                    .color(TEXT_MUTED),
+            );
+            ui.add_space(6.0);
+            if ui
+                .add_enabled(!self.dna_analyzing, egui::Button::new(if self.dna_analyzing { "Анализ ДНК..." } else { "Снять ДНК с референса..." }))
+                .clicked()
+            {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter("Видео", &["mp4", "mov", "mkv", "webm", "avi"])
+                    .pick_file()
+                {
+                    self.dna_analyzing = true;
+                    let s = p.to_string_lossy().to_string();
+                    let pend = Arc::clone(&self.dna_pending);
+                    let ctx_c = ctx.clone();
+                    std::thread::spawn(move || {
+                        let res = analyze_edit_dna(&s);
+                        if let Ok(mut g) = pend.lock() {
+                            *g = Some(res);
+                        }
+                        ctx_c.request_repaint();
+                    });
+                }
+            }
+            if let Some(dna) = self.edit_dna.clone() {
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("Референс: {}", dna.source_name)).strong().size(12.0).color(TEXT_PRIMARY));
+                ui.label(
+                    RichText::new(format!(
+                        "Темп: {:.1}с/кадр • {:.0} склеек/мин • ~{:.0} BPM • Плотность речи: {:.0}%",
+                        dna.avg_shot_len_sec,
+                        dna.cuts_per_min,
+                        dna.estimated_bpm,
+                        dna.speech_density * 100.0
+                    ))
+                    .size(11.5)
+                    .color(TEXT_SECONDARY),
+                );
+                ui.checkbox(&mut self.dna_match_rhythm, "Также подстроить длину сцен под темп референса");
+                ui.add_space(4.0);
+                if accent_cta_button(ui, "Применить ДНК", true).clicked() {
+                    apply_edit_dna(
+                        &dna,
+                        &mut self.effects,
+                        &mut self.audio,
+                        &mut self.silence,
+                        &mut self.trailer,
+                        &mut self.clips,
+                        self.dna_match_rhythm,
+                    );
+                    self.show_toast(format!("Edit DNA «{}» применён", dna.source_name), false);
+                }
+            }
+        });
+
+        section_card(ui, "ХУК-МАТРИЦА (A/B ФАБРИКА)", |ui| {
+            ui.label(
+                RichText::new("Создайте N версий клипа с разными хуками и авто-уникализацией за один запуск.")
+                    .size(11.5)
+                    .color(TEXT_MUTED),
+            );
+            ui.add_space(6.0);
+            ui.checkbox(&mut self.hook_matrix.micro_uniquify, "Микро-уникализация (хеш, тон, скорость +0.5%)");
+            ui.add_space(4.0);
+
+            let mut rem_v = None;
+            for (i, v) in self.hook_matrix.variants.iter_mut().enumerate() {
+                egui::Frame::none()
+                    .fill(BG_INPUT)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .rounding(Rounding::same(RADIUS_CTRL))
+                    .inner_margin(egui::Margin::same(8.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&v.label).strong().size(11.5));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ghost_button(ui, "✕").clicked() {
+                                    rem_v = Some(i);
+                                }
+                            });
+                        });
+                        ui.text_edit_singleline(&mut v.banner_text);
+                        ui.horizontal(|ui| {
+                            egui::ComboBox::from_id_salt(("hv_vfx", i))
+                                .selected_text(v.hook_vfx.label())
+                                .width(130.0)
+                                .show_ui(ui, |ui| {
+                                    for hv in [HookVfx::None, HookVfx::CameraShake, HookVfx::WhiteFlash, HookVfx::GlitchRgb, HookVfx::ZoomBlur] {
+                                        ui.selectable_value(&mut v.hook_vfx, hv.clone(), hv.label());
+                                    }
+                                });
+                            egui::ComboBox::from_id_salt(("hv_bs", i))
+                                .selected_text(v.banner_style.label())
+                                .width(130.0)
+                                .show_ui(ui, |ui| {
+                                    for bs in [BannerStyle::YellowBox, BannerStyle::WhiteBox, BannerStyle::RedBox, BannerStyle::CinemaGlass, BannerStyle::NeonGlow] {
+                                        ui.selectable_value(&mut v.banner_style, bs.clone(), bs.label());
+                                    }
+                                });
+                        });
+                    });
+                ui.add_space(4.0);
+            }
+            if let Some(i) = rem_v {
+                self.hook_matrix.variants.remove(i);
+            }
+            ui.horizontal(|ui| {
+                if secondary_button(ui, "+ Вариант").clicked() {
+                    let next_n = self.hook_matrix.variants.len() + 1;
+                    self.hook_matrix.variants.push(HookVariant {
+                        label: format!("Вариант #{next_n}"),
+                        banner_text: "НОВЫЙ ХУК".to_string(),
+                        hook_vfx: HookVfx::ZoomBlur,
+                        banner_style: BannerStyle::YellowBox,
+                    });
+                }
+                if accent_cta_button(
+                    ui,
+                    "Рендер A/B пакета",
+                    self.project.is_some() && !is_rendering && !self.hook_matrix.variants.is_empty(),
+                )
+                .clicked()
+                {
+                    self.start_hook_matrix(ctx);
+                }
+            });
+        });
+
+        section_card(ui, "1-ПРОХОД ПАКЕТ ПУБЛИКАЦИИ", |ui| {
+            ui.label(
+                RichText::new("Исходник декодируется 1 раз: сразу все форматы + 3 лучшие обложки PNG.")
+                    .size(11.5)
+                    .color(TEXT_MUTED),
+            );
+            ui.add_space(4.0);
+            egui::Grid::new("pack_opts_grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                ui.checkbox(&mut self.publish_pack.export_9x16, "9:16 Shorts/TikTok");
+                ui.checkbox(&mut self.publish_pack.export_16x9, "16:9 YouTube");
+                ui.end_row();
+                ui.checkbox(&mut self.publish_pack.export_1x1, "1:1 Telegram/Пост");
+                ui.checkbox(&mut self.publish_pack.export_thumbnails, "3 обложки PNG");
+                ui.end_row();
+            });
+            ui.checkbox(&mut self.publish_pack.burn_banner_on_thumbs, "Наносить заголовок на обложки PNG");
+            ui.add_space(6.0);
+            if accent_cta_button(ui, "Экспорт пакета", self.project.is_some() && !is_rendering).clicked() {
+                self.start_publish_pack(ctx);
+            }
+        });
+
+        section_card(ui, "ЗАШИФРОВАННЫЕ ПАКИ .MRZPACK", |ui| {
+            ui.horizontal(|ui| {
+                if secondary_button(ui, "Открыть Пакеты...").clicked() {
+                    self.show_presets = true;
+                }
+                if ghost_button(ui, "Охотник откатов").clicked() {
+                    self.show_hunter = true;
+                }
+            });
         });
     }
 }

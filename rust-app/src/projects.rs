@@ -105,6 +105,7 @@ pub fn list_projects_in(dir: &Path) -> Vec<ProjectSummary> {
         let aspect_label = match rec.snapshot.crop.aspect_ratio {
             AspectRatio::Vertical9x16 => "9:16",
             AspectRatio::Horizontal16x9 => "16:9",
+            AspectRatio::Square1x1 => "1:1",
             AspectRatio::Cinema239 => "2.39:1",
         }
         .to_string();

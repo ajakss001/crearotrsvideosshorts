@@ -1,9 +1,9 @@
 use egui::{Align2, Color32, FontId, Pos2, Rect, Rounding, ScrollArea, Sense, Stroke, Vec2};
 
-use crate::models::{ClipItem, SfxMarker};
+use crate::models::{CameraCue, ClipItem, ReactionShot, SfxMarker};
 use crate::theme::{
     ACCENT, BG_ACTIVE_TILE, BG_CARD, BG_INPUT, BG_PANEL, BORDER_DIVIDER, BORDER_SUBTLE,
-    RADIUS_CARD, RADIUS_CTRL, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    RADIUS_CARD, RADIUS_CTRL, STATUS_AMBER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,6 +39,7 @@ impl TimelineWidget {
         peaks: &[f32],
         beats: &[f64],
         sfx_markers: &[SfxMarker],
+        camera_cues: &[CameraCue],
     ) -> (bool, bool, bool) {
         let mut seeked = false;
         let mut is_fast_scrub = false;
@@ -283,6 +284,29 @@ impl TimelineWidget {
                                             Rounding::same(2.0),
                                             ACCENT,
                                         );
+
+                                        // Smart Reaction Camera 2.0 strip along top edge of active clip
+                                        if !camera_cues.is_empty() {
+                                            for cue in camera_cues {
+                                                let qx1 = time_to_x((ac.start + cue.start).min(ac.end));
+                                                let qx2 = time_to_x((ac.start + cue.end).min(ac.end));
+                                                if qx2 > qx1 + 2.0 {
+                                                    let c_col = match cue.shot {
+                                                        ReactionShot::WebcamFocus => STATUS_AMBER,
+                                                        ReactionShot::GameplayFocus => ACCENT,
+                                                        ReactionShot::Split => Color32::from_rgb(130, 130, 145),
+                                                    };
+                                                    p.rect_filled(
+                                                        Rect::from_min_max(
+                                                            Pos2::new(qx1 + 1.0, ry_v1 + 4.0),
+                                                            Pos2::new(qx2 - 1.0, ry_v1 + 8.0),
+                                                        ),
+                                                        Rounding::same(1.5),
+                                                        c_col,
+                                                    );
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 

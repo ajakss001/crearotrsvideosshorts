@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub enum AspectRatio {
     Vertical9x16,
     Horizontal16x9,
+    Square1x1,
     Cinema239,
 }
 
@@ -12,6 +13,7 @@ impl AspectRatio {
         match self {
             AspectRatio::Vertical9x16 => "9:16 Shorts",
             AspectRatio::Horizontal16x9 => "16:9 YouTube",
+            AspectRatio::Square1x1 => "1:1 Квадрат",
             AspectRatio::Cinema239 => "2.39:1 Кино",
         }
     }
@@ -23,6 +25,13 @@ impl AspectRatio {
                     (1080, 1920, 2160, 3840)
                 } else {
                     (1080, 1920, 1080, 1920)
+                }
+            }
+            AspectRatio::Square1x1 => {
+                if upscale_4k {
+                    (1080, 1080, 2160, 2160)
+                } else {
+                    (1080, 1080, 1080, 1080)
                 }
             }
             AspectRatio::Horizontal16x9 | AspectRatio::Cinema239 => {
@@ -78,6 +87,30 @@ impl Default for NormRect {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ReactionShot {
+    Split,
+    WebcamFocus,
+    GameplayFocus,
+}
+
+impl ReactionShot {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ReactionShot::Split => "Сплит (Вебка+Игра)",
+            ReactionShot::WebcamFocus => "Крупно Вебка",
+            ReactionShot::GameplayFocus => "Фулл Игра",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CameraCue {
+    pub start: f64,
+    pub end: f64,
+    pub shot: ReactionShot,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamerSettings {
     pub webcam_rect: NormRect,
@@ -87,6 +120,8 @@ pub struct StreamerSettings {
     pub transition_cut: bool,
     pub transition_duration: f32,
     pub pause_sensitivity: f32,
+    #[serde(default)]
+    pub camera_cues: Vec<CameraCue>,
 }
 
 impl Default for StreamerSettings {
@@ -109,6 +144,7 @@ impl Default for StreamerSettings {
             transition_cut: false,
             transition_duration: 0.35,
             pause_sensitivity: 2.4,
+            camera_cues: Vec::new(),
         }
     }
 }
@@ -340,6 +376,8 @@ pub struct EffectsSettings {
     pub film_grain: f32,
     pub chromatic_aberration: f32,
     pub optical_flow_slowmo: bool,
+    #[serde(default)]
+    pub anti_compression: bool,
     pub lumetri: LumetriSettings,
     pub banner_text: String,
     pub banner_font: String,
@@ -378,6 +416,7 @@ impl Default for EffectsSettings {
             film_grain: 0.0,
             chromatic_aberration: 0.0,
             optical_flow_slowmo: false,
+            anti_compression: false,
             lumetri: LumetriSettings::default(),
             banner_text: String::new(),
             banner_font: "Montserrat ExtraBold".to_string(),
@@ -473,6 +512,12 @@ pub struct AudioSettings {
     pub eq_presence_db: f32,
     pub warmth: f32,
     pub sfx_markers: Vec<SfxMarker>,
+    #[serde(default)]
+    pub tuned_sfx_root_hz: f32,
+    #[serde(default)]
+    pub tuned_sfx_bpm: f32,
+    #[serde(default)]
+    pub tuned_sfx_key_label: String,
 }
 
 impl Default for AudioSettings {
@@ -500,6 +545,9 @@ impl Default for AudioSettings {
             eq_presence_db: 0.0,
             warmth: 0.0,
             sfx_markers: Vec::new(),
+            tuned_sfx_root_hz: 0.0,
+            tuned_sfx_bpm: 0.0,
+            tuned_sfx_key_label: String::new(),
         }
     }
 }
@@ -668,4 +716,144 @@ pub struct UserPreset {
     pub effects: EffectsSettings,
     pub audio: AudioSettings,
     pub trailer: TrailerSettings,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum FeedPreviewMode {
+    Off,
+    TikTok,
+    Shorts,
+    Reels,
+}
+
+impl FeedPreviewMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            FeedPreviewMode::Off => "Симулятор: Выкл",
+            FeedPreviewMode::TikTok => "TikTok UI",
+            FeedPreviewMode::Shorts => "YT Shorts UI",
+            FeedPreviewMode::Reels => "Reels UI",
+        }
+    }
+
+    pub fn next(&self) -> Self {
+        match self {
+            FeedPreviewMode::Off => FeedPreviewMode::TikTok,
+            FeedPreviewMode::TikTok => FeedPreviewMode::Shorts,
+            FeedPreviewMode::Shorts => FeedPreviewMode::Reels,
+            FeedPreviewMode::Reels => FeedPreviewMode::Off,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HookVariant {
+    pub label: String,
+    pub banner_text: String,
+    pub hook_vfx: HookVfx,
+    pub banner_style: BannerStyle,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HookMatrixSettings {
+    pub variants: Vec<HookVariant>,
+    pub micro_uniquify: bool,
+}
+
+impl Default for HookMatrixSettings {
+    fn default() -> Self {
+        Self {
+            variants: vec![
+                HookVariant {
+                    label: "A — Интрига".to_string(),
+                    banner_text: "НИКОГДА ТАК НЕ ДЕЛАЙ".to_string(),
+                    hook_vfx: HookVfx::ZoomBlur,
+                    banner_style: BannerStyle::YellowBox,
+                },
+                HookVariant {
+                    label: "B — Спорный тезис".to_string(),
+                    banner_text: "ВСЕ ОШИБАЛИСЬ В ЭТОМ".to_string(),
+                    hook_vfx: HookVfx::WhiteFlash,
+                    banner_style: BannerStyle::RedBox,
+                },
+                HookVariant {
+                    label: "C — Результат".to_string(),
+                    banner_text: "СМОТРИ ДО КОНЦА".to_string(),
+                    hook_vfx: HookVfx::CameraShake,
+                    banner_style: BannerStyle::WhiteBox,
+                },
+            ],
+            micro_uniquify: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublishPackOptions {
+    pub export_9x16: bool,
+    pub export_16x9: bool,
+    pub export_1x1: bool,
+    pub export_thumbnails: bool,
+    pub burn_banner_on_thumbs: bool,
+}
+
+impl Default for PublishPackOptions {
+    fn default() -> Self {
+        Self {
+            export_9x16: true,
+            export_16x9: true,
+            export_1x1: true,
+            export_thumbnails: true,
+            burn_banner_on_thumbs: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditVersionSlot {
+    pub name: String,
+    pub crop: CropSettings,
+    pub effects: EffectsSettings,
+    pub audio: AudioSettings,
+    pub silence: SilenceSettings,
+    pub trailer: TrailerSettings,
+    pub subtitles: SubtitleStyle,
+}
+
+impl EditVersionSlot {
+    pub fn default_named(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            crop: CropSettings::default(),
+            effects: EffectsSettings::default(),
+            audio: AudioSettings::default(),
+            silence: SilenceSettings::default(),
+            trailer: TrailerSettings::default(),
+            subtitles: SubtitleStyle::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditDnaProfile {
+    pub source_name: String,
+    pub avg_shot_len_sec: f32,
+    pub cuts_per_min: f32,
+    pub opening_cuts_3s: usize,
+    pub avg_luma: f32,
+    pub contrast_spread: f32,
+    pub avg_saturation: f32,
+    pub warmth_bias: f32,
+    pub motion_energy: f32,
+    pub speech_density: f32,
+    pub estimated_bpm: f32,
+    pub recommended_exposure: f32,
+    pub recommended_contrast: f32,
+    pub recommended_saturation: f32,
+    pub recommended_temperature: f32,
+    pub recommend_smart_zoom: bool,
+    pub recommend_jumpcut: bool,
+    pub recommend_hook_vfx: HookVfx,
+    pub recommend_speed_ramp: SpeedRampMode,
+    pub recommend_compressor: CompressorMode,
 }

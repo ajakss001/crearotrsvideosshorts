@@ -7,8 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::models::{
-    AnalyzePreset, AudioSettings, ClipItem, CropSettings, EffectsSettings, ProjectMeta,
-    SilenceSettings, SubtitleStyle, SubtitleWord, TrailerSettings,
+    AnalyzePreset, AudioSettings, ClipItem, CropSettings, EditVersionSlot, EffectsSettings,
+    ProjectMeta, SilenceSettings, SubtitleStyle, SubtitleWord, TrailerSettings,
 };
 
 pub const MAX_BACKUPS: usize = 10;
@@ -41,6 +41,10 @@ pub struct ProjectSnapshot {
     pub music_beats: Vec<f64>,
     pub loop_clip: bool,
     pub show_safe_zone: bool,
+    #[serde(default)]
+    pub version_slots: Vec<EditVersionSlot>,
+    #[serde(default)]
+    pub active_version_slot: usize,
 }
 
 #[derive(Debug, Clone)]

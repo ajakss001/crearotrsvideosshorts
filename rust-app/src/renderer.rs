@@ -7,16 +7,18 @@ use std::sync::{
     Arc, Mutex,
 };
 
-use crate::audio_sfx::ensure_sfx_file;
+use crate::audio_sfx::{ensure_sfx_file, ensure_tuned_sfx_file};
 use crate::ffmpeg::{
     background_cmd, compute_kept_segments, detect_music_beats, detect_silences, find_ffmpeg,
     nvenc_available, output_dir, probe_video, work_dir,
 };
 use crate::models::{
     AspectRatio, AudioPreset, AudioSettings, CapcutFilter, ClipItem, CompressorMode, CropMode,
-    CropSettings, EffectsSettings, HookVfx, LumetriPreset, ProjectMeta, SilenceSettings,
-    SpeedRampMode, SubtitleStyle, SubtitleWord, TrailerSettings,
+    CropSettings, EffectsSettings, HookMatrixSettings, HookVfx, LumetriPreset, ProjectMeta,
+    PublishPackOptions, ReactionShot, SilenceSettings, SpeedRampMode, SubtitleStyle,
+    SubtitleWord, TrailerSettings,
 };
+use crate::publish_pack::{render_hook_matrix, render_publish_pack};
 use crate::subtitles::{generate_banner_ass, generate_subtitles_ass, generate_title_card_ass};
 
 #[derive(Clone, Default)]
@@ -52,7 +54,7 @@ impl RenderControl {
     }
 }
 
-fn run_ffmpeg_with_progress(
+pub(crate) fn run_ffmpeg_with_progress(
     ffmpeg: &Path,
     args: &[String],
     cwd: &Path,
@@ -169,6 +171,7 @@ impl Default for RenderJobState {
     }
 }
 
+#[derive(Clone)]
 pub struct RenderConfig {
     pub project: ProjectMeta,
     pub clips: Vec<ClipItem>,
@@ -179,9 +182,10 @@ pub struct RenderConfig {
     pub trailer: TrailerSettings,
     pub subtitles: SubtitleStyle,
     pub words: Vec<SubtitleWord>,
+    pub metadata_comment: Option<String>,
 }
 
-fn sanitize_name(name: &str) -> String {
+pub(crate) fn sanitize_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
@@ -200,7 +204,7 @@ fn sanitize_name(name: &str) -> String {
     }
 }
 
-fn build_voice_mastering_filters(audio: &AudioSettings) -> Vec<String> {
+pub(crate) fn build_voice_mastering_filters(audio: &AudioSettings) -> Vec<String> {
     let mut filters = Vec::new();
     let (p_bass, p_mid, p_pres, p_deess, p_comp) = match audio.audio_preset {
         AudioPreset::Custom => (0.0, 0.0, 0.0, 0.0, CompressorMode::Soft),
@@ -272,7 +276,7 @@ fn build_voice_mastering_filters(audio: &AudioSettings) -> Vec<String> {
     filters
 }
 
-fn build_limiter_filter(audio: &AudioSettings) -> Option<String> {
+pub(crate) fn build_limiter_filter(audio: &AudioSettings) -> Option<String> {
     if !audio.limiter_enabled {
         return None;
     }
@@ -281,7 +285,7 @@ fn build_limiter_filter(audio: &AudioSettings) -> Option<String> {
     Some(format!("alimiter=limit={lim_lin:.4}:attack=5:release={rel}:level=false"))
 }
 
-fn build_lumetri_filters(fx: &EffectsSettings, clip_work: &Path) -> Vec<String> {
+pub(crate) fn build_lumetri_filters(fx: &EffectsSettings, clip_work: &Path) -> Vec<String> {
     let (pe, pc, ps, pt, psh, pv): (f32, f32, f32, f32, f32, f32) = match fx.lumetri.preset {
         LumetriPreset::None => (0.0, 1.0, 1.0, 0.0, 0.0, 0.0),
         LumetriPreset::CrispClean => (0.02, 1.06, 1.08, 0.0, 0.25, 0.0),
@@ -524,14 +528,138 @@ pub fn render_clip_internal(
             let (cx, cy, cw, ch) = box_px(st.content_rect.x, st.content_rect.y, st.content_rect.w, st.content_rect.h);
             let top_h = (((1920.0 * st.split_ratio) / 2.0).round() as u32 * 2).clamp(320, 1280);
             let bot_h = 1920 - top_h;
-            filter_parts.push(format!("{v_label}split=2[vw_src][vc_src]"));
-            filter_parts.push(format!(
-                "[vw_src]crop={ww}:{wh}:{wx}:{wy},scale=1080:{top_h}:force_original_aspect_ratio=increase,crop=1080:{top_h}[vtop_cam]"
-            ));
-            filter_parts.push(format!(
-                "[vc_src]crop={cw}:{ch}:{cx}:{cy},scale=1080:{bot_h}:force_original_aspect_ratio=increase,crop=1080:{bot_h}[vbot_vid]"
-            ));
-            filter_parts.push("[vtop_cam][vbot_vid]vstack=inputs=2[vframed]".to_string());
+
+            let use_cues = st.smart_switch
+                && (st.camera_cues.len() > 1
+                    || st
+                        .camera_cues
+                        .first()
+                        .map(|c| c.shot != ReactionShot::Split)
+                        .unwrap_or(false));
+
+            if !use_cues {
+                filter_parts.push(format!("{v_label}split=2[vw_src][vc_src]"));
+                filter_parts.push(format!(
+                    "[vw_src]crop={ww}:{wh}:{wx}:{wy},scale=1080:{top_h}:force_original_aspect_ratio=increase,crop=1080:{top_h}[vtop_cam]"
+                ));
+                filter_parts.push(format!(
+                    "[vc_src]crop={cw}:{ch}:{cx}:{cy},scale=1080:{bot_h}:force_original_aspect_ratio=increase,crop=1080:{bot_h}[vbot_vid]"
+                ));
+                filter_parts.push("[vtop_cam][vbot_vid]vstack=inputs=2[vframed]".to_string());
+            } else {
+                let src_dur = kept_segments
+                    .as_ref()
+                    .map(|k| k.iter().map(|&(s, e)| e - s).sum::<f64>())
+                    .unwrap_or(clip_dur)
+                    .max(0.4);
+                let mut cues = st.camera_cues.clone();
+                for c in &mut cues {
+                    c.start = c.start.clamp(0.0, src_dur);
+                    c.end = c.end.clamp(0.0, src_dur);
+                }
+                cues.retain(|c| c.end - c.start >= 0.25);
+                if cues.is_empty() {
+                    cues.push(crate::models::CameraCue {
+                        start: 0.0,
+                        end: src_dur,
+                        shot: ReactionShot::Split,
+                    });
+                }
+                cues[0].start = 0.0;
+                if let Some(last) = cues.last_mut() {
+                    last.end = src_dur;
+                }
+
+                let min_cue = cues.iter().map(|c| c.end - c.start).fold(src_dur, f64::min);
+                let trans_d = if !st.transition_cut && cues.len() > 1 {
+                    (st.transition_duration as f64).min(min_cue * 0.35).max(0.0)
+                } else {
+                    0.0
+                };
+                let pre_fps = if cfg.crop.upscale_4k { 60 } else { cfg.crop.fps.max(30) };
+
+                if cues.len() == 1 {
+                    match cues[0].shot {
+                        ReactionShot::WebcamFocus => {
+                            filter_parts.push(format!(
+                                "{v_label}crop={ww}:{wh}:{wx}:{wy},scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[vframed]"
+                            ));
+                        }
+                        ReactionShot::GameplayFocus => {
+                            filter_parts.push(format!(
+                                "{v_label}crop={cw}:{ch}:{cx}:{cy},scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[vframed]"
+                            ));
+                        }
+                        ReactionShot::Split => {
+                            filter_parts.push(format!("{v_label}split=2[vw_src][vc_src]"));
+                            filter_parts.push(format!(
+                                "[vw_src]crop={ww}:{wh}:{wx}:{wy},scale=1080:{top_h}:force_original_aspect_ratio=increase,crop=1080:{top_h}[vtop_cam]"
+                            ));
+                            filter_parts.push(format!(
+                                "[vc_src]crop={cw}:{ch}:{cx}:{cy},scale=1080:{bot_h}:force_original_aspect_ratio=increase,crop=1080:{bot_h}[vbot_vid]"
+                            ));
+                            filter_parts.push("[vtop_cam][vbot_vid]vstack=inputs=2[vframed]".to_string());
+                        }
+                    }
+                } else {
+                    let splits: String = (0..cues.len()).map(|i| format!("[vcue_in{i}]")).collect();
+                    filter_parts.push(format!("{v_label}split={}{splits}", cues.len()));
+                    for (i, cue) in cues.iter().enumerate() {
+                        let s = cue.start;
+                        let e = if i + 1 < cues.len() && trans_d >= 0.08 {
+                            (cue.end + trans_d).min(src_dur)
+                        } else {
+                            cue.end
+                        };
+                        filter_parts.push(format!(
+                            "[vcue_in{i}]trim=start={s:.3}:end={e:.3},setpts=PTS-STARTPTS[vcue_trim{i}]"
+                        ));
+                        match cue.shot {
+                            ReactionShot::WebcamFocus => {
+                                filter_parts.push(format!(
+                                    "[vcue_trim{i}]crop={ww}:{wh}:{wx}:{wy},scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps={pre_fps}:round=near,format=yuv420p[vcue_out{i}]"
+                                ));
+                            }
+                            ReactionShot::GameplayFocus => {
+                                filter_parts.push(format!(
+                                    "[vcue_trim{i}]crop={cw}:{ch}:{cx}:{cy},scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps={pre_fps}:round=near,format=yuv420p[vcue_out{i}]"
+                                ));
+                            }
+                            ReactionShot::Split => {
+                                filter_parts.push(format!("[vcue_trim{i}]split=2[vw_{i}][vc_{i}]"));
+                                filter_parts.push(format!(
+                                    "[vw_{i}]crop={ww}:{wh}:{wx}:{wy},scale=1080:{top_h}:force_original_aspect_ratio=increase,crop=1080:{top_h}[vwt_{i}]"
+                                ));
+                                filter_parts.push(format!(
+                                    "[vc_{i}]crop={cw}:{ch}:{cx}:{cy},scale=1080:{bot_h}:force_original_aspect_ratio=increase,crop=1080:{bot_h}[vcb_{i}]"
+                                ));
+                                filter_parts.push(format!(
+                                    "[vwt_{i}][vcb_{i}]vstack=inputs=2,fps={pre_fps}:round=near,format=yuv420p[vcue_out{i}]"
+                                ));
+                            }
+                        }
+                    }
+
+                    if trans_d >= 0.08 {
+                        let mut prev = "[vcue_out0]".to_string();
+                        for i in 1..cues.len() {
+                            let off = cues[i].start.max(0.05);
+                            let dst = if i + 1 == cues.len() {
+                                "[vframed]".to_string()
+                            } else {
+                                format!("[vcx{i}]")
+                            };
+                            filter_parts.push(format!(
+                                "{prev}[vcue_out{i}]xfade=transition=fade:duration={trans_d:.3}:offset={off:.3}{dst}"
+                            ));
+                            prev = dst;
+                        }
+                    } else {
+                        let ins: String = (0..cues.len()).map(|i| format!("[vcue_out{i}]")).collect();
+                        filter_parts.push(format!("{ins}concat=n={}:v=1:a=0[vframed]", cues.len()));
+                    }
+                }
+            }
         }
         CropMode::Center | CropMode::ZoomPan => {
             let mut chain = format!(
@@ -656,6 +784,9 @@ pub fn render_clip_internal(
     if has_banner {
         post.push("ass=banner.ass".to_string());
     }
+    if cfg.effects.anti_compression {
+        post.push("gradfun=strength=1.2:radius=16,noise=alls=3:allf=t+u,cas=strength=0.22".to_string());
+    }
     post.push(format!("setpts=N/({target_fps}*TB)"));
     post.push("format=yuv420p".to_string());
     filter_parts.push(format!("{v_cur}{}[vout]", post.join(",")));
@@ -749,7 +880,12 @@ pub fn render_clip_internal(
             } else if (speed - 1.0).abs() > 0.01 {
                 rel /= speed as f64;
             }
-            if let Ok(wav) = ensure_sfx_file(&mk.name) {
+            let sfx_res = if cfg.audio.tuned_sfx_root_hz > 20.0 {
+                ensure_tuned_sfx_file(&mk.name, cfg.audio.tuned_sfx_root_hz, cfg.audio.tuned_sfx_bpm.max(60.0))
+            } else {
+                ensure_sfx_file(&mk.name)
+            };
+            if let Ok(wav) = sfx_res {
                 active_sfx.push((wav, rel.min(out_duration), mk.volume));
             }
         }
@@ -836,6 +972,11 @@ pub fn render_clip_internal(
             "-g".into(), gop.to_string(), "-bf".into(), "2".into(),
             "-pix_fmt".into(), "yuv420p".into(),
             "-c:a".into(), "aac".into(), "-b:a".into(), if cfg.crop.upscale_4k { "256k" } else { "192k" }.into(),
+        ]);
+        if let Some(ref cmt) = cfg.metadata_comment {
+            args.extend(["-metadata".into(), format!("comment={cmt}")]);
+        }
+        args.extend([
             "-movflags".into(), "+faststart".into(),
             "-progress".into(), "pipe:1".into(), "-nostats".into(), "out.mp4".into(),
         ]);
@@ -1088,18 +1229,25 @@ pub fn render_trailer_internal(
     let mut auto_sfx = Vec::new();
     if cfg.trailer.auto_sfx && !offsets.is_empty() {
         let f_off = offsets[0];
+        let get_w = |nm: &str| {
+            if cfg.audio.tuned_sfx_root_hz > 20.0 {
+                ensure_tuned_sfx_file(nm, cfg.audio.tuned_sfx_root_hz, cfg.audio.tuned_sfx_bpm.max(60.0))
+            } else {
+                ensure_sfx_file(nm)
+            }
+        };
         if f_off >= 0.6 {
-            if let Ok(w) = ensure_sfx_file("riser") { auto_sfx.push((w, (f_off - 1.35).max(0.0), 0.65_f32)); }
+            if let Ok(w) = get_w("riser") { auto_sfx.push((w, (f_off - 1.35).max(0.0), 0.65_f32)); }
         }
-        if let Ok(w) = ensure_sfx_file("braaam") { auto_sfx.push((w, f_off, 0.72)); }
+        if let Ok(w) = get_w("braaam") { auto_sfx.push((w, f_off, 0.72)); }
         if offsets.len() > 2 {
             for (k, &off) in offsets[1..offsets.len() - 1].iter().enumerate() {
                 let nm = if k % 2 == 0 { "whoosh" } else { "impact_hit" };
-                if let Ok(w) = ensure_sfx_file(nm) { auto_sfx.push((w, (off - 0.08).max(0.0), 0.58)); }
+                if let Ok(w) = get_w(nm) { auto_sfx.push((w, (off - 0.08).max(0.0), 0.58)); }
             }
         }
         if offsets.len() >= 2 {
-            if let Ok(w) = ensure_sfx_file("sub_drop") { auto_sfx.push((w, offsets[offsets.len() - 1], 0.74)); }
+            if let Ok(w) = get_w("sub_drop") { auto_sfx.push((w, offsets[offsets.len() - 1], 0.74)); }
         }
     }
 
@@ -1133,6 +1281,7 @@ pub fn render_trailer_internal(
     let tag = match cfg.crop.aspect_ratio {
         AspectRatio::Vertical9x16 => "9x16",
         AspectRatio::Horizontal16x9 => "16x9",
+        AspectRatio::Square1x1 => "1x1",
         AspectRatio::Cinema239 => "2.39x1",
     };
     let out_name = format!("{}_TRAILER_{tag}.mp4", &job_id[..6.min(job_id.len())]);
@@ -1246,6 +1395,104 @@ pub fn spawn_render_job(cfg: RenderConfig, state_arc: Arc<Mutex<RenderJobState>>
                 Ok(files) => {
                     st.progress = 100.0;
                     st.message = format!("Готово! Сохранено файлов: {}", files.len());
+                    st.outputs = files;
+                }
+                Err(err) => {
+                    st.error = Some(err.clone());
+                    st.message = format!("Ошибка: {err}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(work_dir().join(&job_id));
+        if let Some(ref c) = ctx_opt {
+            c.request_repaint();
+        }
+    });
+}
+
+pub fn spawn_publish_pack_job(
+    cfg: RenderConfig,
+    clip: ClipItem,
+    opts: PublishPackOptions,
+    state_arc: Arc<Mutex<RenderJobState>>,
+    ctrl: RenderControl,
+) {
+    std::thread::spawn(move || {
+        let job_id = format!(
+            "{:06x}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(1)
+                & 0xFFFFFF
+        );
+        let ctx_opt = ctrl.ctx.clone();
+        let mut cb = |p: f32, msg: &str| {
+            if let Ok(mut st) = state_arc.lock() {
+                st.progress = p;
+                st.message = msg.to_string();
+            }
+            if let Some(ref c) = ctx_opt {
+                c.request_repaint();
+            }
+        };
+
+        let result = render_publish_pack(&job_id, &clip, &cfg, &opts, &ctrl, &mut cb);
+        if let Ok(mut st) = state_arc.lock() {
+            st.running = false;
+            match result {
+                Ok(files) => {
+                    st.progress = 100.0;
+                    st.message = format!("Пакет публикации готов! Файлов: {}", files.len());
+                    st.outputs = files;
+                }
+                Err(err) => {
+                    st.error = Some(err.clone());
+                    st.message = format!("Ошибка: {err}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(work_dir().join(&job_id));
+        if let Some(ref c) = ctx_opt {
+            c.request_repaint();
+        }
+    });
+}
+
+pub fn spawn_hook_matrix_job(
+    cfg: RenderConfig,
+    clip: ClipItem,
+    matrix: HookMatrixSettings,
+    state_arc: Arc<Mutex<RenderJobState>>,
+    ctrl: RenderControl,
+) {
+    std::thread::spawn(move || {
+        let job_id = format!(
+            "{:06x}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(1)
+                & 0xFFFFFF
+        );
+        let ctx_opt = ctrl.ctx.clone();
+        let mut cb = |p: f32, msg: &str| {
+            if let Ok(mut st) = state_arc.lock() {
+                st.progress = p;
+                st.message = msg.to_string();
+            }
+            if let Some(ref c) = ctx_opt {
+                c.request_repaint();
+            }
+        };
+
+        let result = render_hook_matrix(&job_id, &clip, &cfg, &matrix, &ctrl, &mut cb);
+        if let Ok(mut st) = state_arc.lock() {
+            st.running = false;
+            match result {
+                Ok(files) => {
+                    st.progress = 100.0;
+                    st.message = format!("Хук-Матрица готова! Вариаций: {}", files.len());
                     st.outputs = files;
                 }
                 Err(err) => {

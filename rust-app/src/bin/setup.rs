@@ -15,7 +15,7 @@ use egui::{
 };
 
 const APP_NAME: &str = "Morozov Studio";
-const APP_VERSION: &str = "2.1.0";
+const APP_VERSION: &str = "3.0.0";
 const PUBLISHER: &str = "Morozov Studio";
 const SFX_MAGIC: &[u8; 8] = b"MRZSFX01";
 const SFX_FOOTER_LEN: u64 = 24;
@@ -1213,7 +1213,7 @@ fn main() -> eframe::Result<()> {
         .with_title(if uninstall_mode {
             "Удаление Morozov Studio"
         } else {
-            "Установка Morozov Studio v2.1.0"
+            "Установка Morozov Studio v3.0.0"
         })
         .with_inner_size([620.0, 440.0])
         .with_resizable(false)
