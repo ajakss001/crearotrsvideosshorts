@@ -173,6 +173,7 @@ mod tests {
             Some(&clip_out),
             true,
             false,
+            None,
             &mut |_, _| {},
         )
         .expect("render_clip_internal failed");
@@ -181,7 +182,7 @@ mod tests {
         let probed_clip = probe_video(&clip_out.to_string_lossy()).expect("probe clip out failed");
         assert!(probed_clip.width > 0 && probed_clip.height > 0);
 
-        let trailer_name = render_trailer_internal(&job_id, &cfg.clips, &cfg, &mut |_, _| {})
+        let trailer_name = render_trailer_internal(&job_id, &cfg.clips, &cfg, None, &mut |_, _| {})
             .expect("render_trailer_internal failed");
         let trailer_out = output_dir().join(&trailer_name);
         assert!(trailer_out.is_file(), "Rendered trailer MP4 missing");
@@ -191,6 +192,135 @@ mod tests {
 
         let _ = std::fs::remove_file(&trailer_out);
         let _ = std::fs::remove_dir_all(work_dir().join(&job_id));
+        let _ = std::fs::remove_dir_all(&tdir);
+    }
+
+    #[test]
+    fn test_rapid_scrub_coalescing_no_process_storm() {
+        use crate::player::NativePlayer;
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+
+        let ffmpeg = find_ffmpeg().expect("Bundled ffmpeg.exe not found");
+        let tdir = std::env::temp_dir().join(format!("shortcut_scrub_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tdir);
+        let input_mp4 = tdir.join("scrub.mp4");
+
+        let mut gen = Command::new(&ffmpeg);
+        no_window(&mut gen);
+        let st = gen
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=640x360:r=30:d=3.0",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                &input_mp4.to_string_lossy(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("Failed to create scrub synthetic mp4");
+        assert!(st.success());
+
+        let meta = probe_video(&input_mp4.to_string_lossy()).expect("probe_video failed");
+        let mut player = NativePlayer::new();
+        let ctx = egui::Context::default();
+
+        for i in 0..200 {
+            let t = (i as f64 / 200.0) * 2.8;
+            player.seek_frame(&meta, t, true, &ctx);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        player.seek_frame(&meta, 1.5, false, &ctx);
+
+        let wait_start = Instant::now();
+        while !player.has_pending_frame() && wait_start.elapsed() < Duration::from_millis(2500) {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        let spawns = player.seek_spawn_count.load(Ordering::SeqCst);
+        assert!(
+            spawns <= 12,
+            "Expected <= 12 coalesced FFmpeg seek spawns for 200 drag calls, got {spawns}"
+        );
+        assert!(player.has_pending_frame(), "Expected final seek frame to be ready");
+
+        let drop_start = Instant::now();
+        player.stop();
+        drop(player);
+        assert!(
+            drop_start.elapsed() < Duration::from_millis(1000),
+            "NativePlayer::stop/drop took too long"
+        );
+        let _ = std::fs::remove_dir_all(&tdir);
+    }
+
+    #[test]
+    fn test_streaming_audio_summary_and_fast_hook() {
+        use crate::ffmpeg::extract_audio_summary_streaming;
+        use crate::highlights::{analyze_hook_native, analyze_video_streaming};
+        use crate::models::AnalyzePreset;
+        use std::sync::atomic::AtomicBool;
+
+        let ffmpeg = find_ffmpeg().expect("Bundled ffmpeg.exe not found");
+        let tdir = std::env::temp_dir().join(format!("shortcut_stream_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tdir);
+        let input_mp4 = tdir.join("stream.mp4");
+
+        let mut gen = Command::new(&ffmpeg);
+        no_window(&mut gen);
+        let st = gen
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=640x360:r=30:d=3.0",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=3.0",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+                &input_mp4.to_string_lossy(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("Failed to create stream synthetic mp4");
+        assert!(st.success());
+
+        let path_str = input_mp4.to_string_lossy().to_string();
+        let meta = probe_video(&path_str).expect("probe_video failed");
+        let cancel = AtomicBool::new(false);
+
+        let summary = extract_audio_summary_streaming(&path_str, meta.duration, 0.5, 500, &cancel);
+        assert!(!summary.rms_bins.is_empty());
+        assert_eq!(summary.waveform_peaks.len(), 500);
+        assert!(summary.waveform_peaks.iter().any(|&v| v > 0.1));
+
+        let rep = analyze_hook_native(&path_str, 1.0, 2.5, "HOOK TEST");
+        assert!(rep.total_score >= 20 && rep.audio_score >= 20);
+
+        let (clips, peaks) =
+            analyze_video_streaming(&path_str, meta.duration, &AnalyzePreset::Trailer, 500, &cancel);
+        assert!(!clips.is_empty(), "Trailer analysis should yield >= 1 scene");
+        assert_eq!(peaks.len(), 500);
+
         let _ = std::fs::remove_dir_all(&tdir);
     }
 }

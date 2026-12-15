@@ -1,11 +1,15 @@
-use std::io::{BufRead, BufReader};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::{Child, Command, Stdio};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 
 use crate::audio_sfx::ensure_sfx_file;
 use crate::ffmpeg::{
-    compute_kept_segments, detect_music_beats, detect_silences, find_ffmpeg, no_window,
+    background_cmd, compute_kept_segments, detect_music_beats, detect_silences, find_ffmpeg,
     nvenc_available, output_dir, probe_video, work_dir,
 };
 use crate::models::{
@@ -14,6 +18,135 @@ use crate::models::{
     SpeedRampMode, SubtitleStyle, SubtitleWord, TrailerSettings,
 };
 use crate::subtitles::{generate_banner_ass, generate_subtitles_ass, generate_title_card_ass};
+
+#[derive(Clone, Default)]
+pub struct RenderControl {
+    pub cancel_flag: Arc<AtomicBool>,
+    pub active_child: Arc<Mutex<Option<Child>>>,
+    pub ctx: Option<egui::Context>,
+}
+
+impl RenderControl {
+    pub fn new(ctx: Option<egui::Context>) -> Self {
+        Self {
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            active_child: Arc::new(Mutex::new(None)),
+            ctx,
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel_flag.load(Ordering::Relaxed)
+    }
+
+    pub fn cancel(&self) {
+        self.cancel_flag.store(true, Ordering::SeqCst);
+        if let Ok(mut g) = self.active_child.try_lock() {
+            if let Some(ref mut ch) = *g {
+                let _ = ch.kill();
+            }
+        }
+        if let Some(ref c) = self.ctx {
+            c.request_repaint();
+        }
+    }
+}
+
+fn run_ffmpeg_with_progress(
+    ffmpeg: &Path,
+    args: &[String],
+    cwd: &Path,
+    expected_out: &Path,
+    total_dur: f64,
+    pct_base: f32,
+    pct_span: f32,
+    label_prefix: &str,
+    ctrl: &RenderControl,
+    on_progress: &mut dyn FnMut(f32, &str),
+) -> Result<(), String> {
+    if ctrl.is_cancelled() {
+        return Err("Экспорт отменён пользователем".to_string());
+    }
+
+    let mut cmd = Command::new(ffmpeg);
+    background_cmd(&mut cmd);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| format!("Ошибка запуска FFmpeg: {e}"))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    if let Ok(mut g) = ctrl.active_child.lock() {
+        *g = Some(child);
+    }
+    if ctrl.is_cancelled() {
+        ctrl.cancel();
+    }
+
+    // Drain stderr completely on a dedicated thread so >4KB stderr never deadlocks Windows pipes
+    let stderr_handle = std::thread::spawn(move || -> String {
+        let mut tail = VecDeque::<u8>::with_capacity(16384);
+        if let Some(mut se) = stderr {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = se.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                for &b in &buf[..n] {
+                    if tail.len() >= 16384 {
+                        tail.pop_front();
+                    }
+                    tail.push_back(b);
+                }
+            }
+        }
+        let bytes: Vec<u8> = tail.into_iter().collect();
+        String::from_utf8_lossy(&bytes).to_string()
+    });
+
+    if let Some(so) = stdout {
+        for line in BufReader::new(so).lines().map_while(Result::ok) {
+            if ctrl.is_cancelled() {
+                ctrl.cancel();
+                break;
+            }
+            if let Some(rest) = line.strip_prefix("out_time_us=") {
+                if let Ok(us) = rest.trim().parse::<u64>() {
+                    let done = us as f64 / 1_000_000.0;
+                    let pct = (pct_base + ((done / total_dur.max(0.2)) as f32) * pct_span)
+                        .clamp(pct_base, pct_base + pct_span);
+                    on_progress(pct, &format!("{label_prefix} ({pct:.0}%)"));
+                }
+            }
+        }
+    }
+
+    let status_ok = if let Ok(mut g) = ctrl.active_child.lock() {
+        if let Some(mut ch) = g.take() {
+            if ctrl.is_cancelled() {
+                let _ = ch.kill();
+            }
+            ch.wait().map(|s| s.success()).unwrap_or(false)
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    let err_tail = stderr_handle.join().unwrap_or_default();
+    if ctrl.is_cancelled() {
+        return Err("Экспорт отменён пользователем".to_string());
+    }
+    if !status_ok || !expected_out.is_file() {
+        let short_tail: String = err_tail.chars().rev().take(900).collect::<String>().chars().rev().collect();
+        return Err(format!("FFmpeg ошибка: {short_tail}"));
+    }
+    Ok(())
+}
 
 #[derive(Clone)]
 pub struct RenderJobState {
@@ -239,6 +372,7 @@ pub fn render_clip_internal(
     output_override: Option<&Path>,
     skip_music: bool,
     skip_fades: bool,
+    ctrl: Option<&RenderControl>,
     on_progress: &mut dyn FnMut(f32, &str),
 ) -> Result<(String, f64), String> {
     let ffmpeg = find_ffmpeg()?;
@@ -650,9 +784,19 @@ pub fn render_clip_internal(
     let gop = target_fps * 2;
     let temp_out = clip_work.join("out.mp4");
 
+    let local_ctrl;
+    let effective_ctrl = match ctrl {
+        Some(c) => c,
+        None => {
+            local_ctrl = RenderControl::default();
+            &local_ctrl
+        }
+    };
+
     let run_encode = |nvenc: bool, prog_cb: &mut dyn FnMut(f32, &str)| -> Result<(), String> {
         let mut args = vec![
             "-y".to_string(),
+            "-nostdin".to_string(),
             "-ss".to_string(),
             format!("{clip_start:.3}"),
             "-t".to_string(),
@@ -696,34 +840,25 @@ pub fn render_clip_internal(
             "-progress".into(), "pipe:1".into(), "-nostats".into(), "out.mp4".into(),
         ]);
 
-        let mut cmd = Command::new(&ffmpeg);
-        no_window(&mut cmd);
-        cmd.args(&args).current_dir(&clip_work).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| format!("Ошибка запуска FFmpeg: {e}"))?;
-        if let Some(stdout) = child.stdout.take() {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                if let Some(rest) = line.strip_prefix("out_time_us=") {
-                    if let Ok(us) = rest.trim().parse::<u64>() {
-                        let done = us as f64 / 1_000_000.0;
-                        let pct = (20.0 + (done / out_duration) * 78.0).clamp(20.0, 98.0) as f32;
-                        prog_cb(pct, &format!("{}: рендер ({pct:.0}%)", clip.title));
-                    }
-                }
-            }
-        }
-        let out = child.wait_with_output().map_err(|e| e.to_string())?;
-        if !out.status.success() || !temp_out.is_file() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            let tail: String = err.chars().rev().take(900).collect::<String>().chars().rev().collect();
-            return Err(format!("FFmpeg ошибка: {tail}"));
-        }
-        Ok(())
+        run_ffmpeg_with_progress(
+            &ffmpeg,
+            &args,
+            &clip_work,
+            &temp_out,
+            out_duration,
+            20.0,
+            78.0,
+            &format!("{}: рендер", clip.title),
+            effective_ctrl,
+            prog_cb,
+        )
     };
 
-    if run_encode(use_nvenc, on_progress).is_err() && use_nvenc {
+    if run_encode(use_nvenc, on_progress).is_err() && use_nvenc && !effective_ctrl.is_cancelled() {
         let _ = std::fs::remove_file(&temp_out);
         run_encode(false, on_progress)?;
+    } else if effective_ctrl.is_cancelled() {
+        return Err("Экспорт отменён пользователем".to_string());
     }
 
     let final_path = if let Some(ov) = output_override {
@@ -765,9 +900,10 @@ fn render_title_card_mp4(
 
     let fname = out_path.file_name().unwrap_or_default().to_string_lossy().to_string();
     let mut cmd = Command::new(ffmpeg);
-    no_window(&mut cmd);
+    background_cmd(&mut cmd);
     cmd.args([
         "-y",
+        "-nostdin",
         "-f", "lavfi", "-i", &format!("color=c=black:s={base_w}x{base_h}:r={fps}:d={duration:.3}"),
         "-f", "lavfi", "-i", &format!("anullsrc=channel_layout=stereo:sample_rate=48000:d={duration:.3}"),
         "-vf", &vf.join(","),
@@ -793,6 +929,7 @@ pub fn render_trailer_internal(
     job_id: &str,
     clips: &[ClipItem],
     cfg: &RenderConfig,
+    ctrl: Option<&RenderControl>,
     on_progress: &mut dyn FnMut(f32, &str),
 ) -> Result<String, String> {
     let ffmpeg = find_ffmpeg()?;
@@ -850,6 +987,7 @@ pub fn render_trailer_internal(
             Some(&part),
             true,
             cfg.trailer.transition != crate::models::TrailerTransition::Cut,
+            ctrl,
             &mut sub_cb,
         )?;
         part_paths.push(part);
@@ -998,7 +1136,7 @@ pub fn render_trailer_internal(
         AspectRatio::Cinema239 => "2.39x1",
     };
     let out_name = format!("{}_TRAILER_{tag}.mp4", &job_id[..6.min(job_id.len())]);
-    let mut args = vec!["-y".to_string()];
+    let mut args = vec!["-y".to_string(), "-nostdin".to_string()];
     for p in &part_paths {
         args.extend(["-i".into(), p.to_string_lossy().to_string()]);
     }
@@ -1021,32 +1159,33 @@ pub fn render_trailer_internal(
         "-movflags".into(), "+faststart".into(), "-progress".into(), "pipe:1".into(), "-nostats".into(), out_name.clone(),
     ]);
 
-    let mut cmd = Command::new(ffmpeg);
-    no_window(&mut cmd);
-    cmd.args(&args).current_dir(&tdir).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    if let Some(stdout) = child.stdout.take() {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if let Some(rest) = line.strip_prefix("out_time_us=") {
-                if let Ok(us) = rest.trim().parse::<u64>() {
-                    let done = us as f64 / 1_000_000.0;
-                    let pct = (75.0 + (done / total_dur.max(0.5)) * 23.0).clamp(75.0, 98.0) as f32;
-                    on_progress(pct, &format!("Финальный экспорт трейлера ({pct:.0}%)..."));
-                }
-            }
+    let local_ctrl;
+    let effective_ctrl = match ctrl {
+        Some(c) => c,
+        None => {
+            local_ctrl = RenderControl::default();
+            &local_ctrl
         }
-    }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    };
     let tmp = tdir.join(&out_name);
-    if !out.status.success() || !tmp.is_file() {
-        return Err(format!("Ошибка сборки трейлера: {}", String::from_utf8_lossy(&out.stderr)));
-    }
+    run_ffmpeg_with_progress(
+        &ffmpeg,
+        &args,
+        &tdir,
+        &tmp,
+        total_dur,
+        75.0,
+        23.0,
+        "Финальный экспорт трейлера",
+        effective_ctrl,
+        on_progress,
+    )?;
     let final_out = output_dir().join(&out_name);
     std::fs::rename(&tmp, &final_out).or_else(|_| std::fs::copy(&tmp, &final_out).map(|_| ())).map_err(|e| e.to_string())?;
     Ok(out_name)
 }
 
-pub fn spawn_render_job(cfg: RenderConfig, state_arc: Arc<Mutex<RenderJobState>>) {
+pub fn spawn_render_job(cfg: RenderConfig, state_arc: Arc<Mutex<RenderJobState>>, ctrl: RenderControl) {
     std::thread::spawn(move || {
         let selected: Vec<ClipItem> = cfg.clips.iter().filter(|c| c.selected).cloned().collect();
         if selected.is_empty() {
@@ -1057,6 +1196,7 @@ pub fn spawn_render_job(cfg: RenderConfig, state_arc: Arc<Mutex<RenderJobState>>
             return;
         }
         let job_id = format!("{:06x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(1) & 0xFFFFFF);
+        let ctx_opt = ctrl.ctx.clone();
 
         let result: Result<Vec<String>, String> = if cfg.trailer.merge_clips {
             let mut cb = |p: f32, msg: &str| {
@@ -1064,13 +1204,20 @@ pub fn spawn_render_job(cfg: RenderConfig, state_arc: Arc<Mutex<RenderJobState>>
                     st.progress = p;
                     st.message = msg.to_string();
                 }
+                if let Some(ref c) = ctx_opt {
+                    c.request_repaint();
+                }
             };
-            render_trailer_internal(&job_id, &selected, &cfg, &mut cb).map(|f| vec![f])
+            render_trailer_internal(&job_id, &selected, &cfg, Some(&ctrl), &mut cb).map(|f| vec![f])
         } else {
             let mut files = Vec::new();
             let total = selected.len();
             let mut res = Ok(());
             for (idx, clip) in selected.iter().enumerate() {
+                if ctrl.is_cancelled() {
+                    res = Err("Экспорт отменён пользователем".to_string());
+                    break;
+                }
                 let bp = (idx as f32 / total as f32) * 100.0;
                 let sp = 100.0 / total as f32;
                 let mut cb = |p: f32, msg: &str| {
@@ -1078,8 +1225,11 @@ pub fn spawn_render_job(cfg: RenderConfig, state_arc: Arc<Mutex<RenderJobState>>
                         st.progress = bp + (p / 100.0) * sp;
                         st.message = format!("[{}/{}] {msg}", idx + 1, total);
                     }
+                    if let Some(ref c) = ctx_opt {
+                        c.request_repaint();
+                    }
                 };
-                match render_clip_internal(&job_id, idx + 1, clip, &cfg, None, false, false, &mut cb) {
+                match render_clip_internal(&job_id, idx + 1, clip, &cfg, None, false, false, Some(&ctrl), &mut cb) {
                     Ok((fname, _)) => files.push(fname),
                     Err(e) => {
                         res = Err(e);
@@ -1103,6 +1253,9 @@ pub fn spawn_render_job(cfg: RenderConfig, state_arc: Arc<Mutex<RenderJobState>>
                     st.message = format!("Ошибка: {err}");
                 }
             }
+        }
+        if let Some(ref c) = ctx_opt {
+            c.request_repaint();
         }
     });
 }

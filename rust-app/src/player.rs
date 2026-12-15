@@ -3,16 +3,31 @@ use std::io::{BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, Condvar, Mutex,
 };
 use std::time::{Duration, Instant};
 
 use egui::{Color32, ColorImage, Context, Pos2, Rect, Stroke, TextureHandle, TextureOptions, Vec2};
 use rodio::{OutputStream, Sink};
 
-use crate::ffmpeg::{find_ffmpeg, no_window, work_dir};
+use crate::ffmpeg::{background_cmd, find_ffmpeg, work_dir};
 use crate::models::{AspectRatio, BannerStyle, CropMode, CropSettings, EffectsSettings, ProjectMeta};
+
+struct SeekRequest {
+    path: String,
+    t: f64,
+    w: usize,
+    h: usize,
+    fast_scrub: bool,
+    generation: u64,
+    ctx: Context,
+}
+
+struct SeekState {
+    pending: Option<SeekRequest>,
+    shutdown: bool,
+}
 
 pub struct NativePlayer {
     pub is_playing: bool,
@@ -21,16 +36,181 @@ pub struct NativePlayer {
     pub frame_h: usize,
     pub texture: Option<TextureHandle>,
     pub peak_db: f32,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub seek_spawn_count: Arc<AtomicU64>,
     latest_frame: Arc<Mutex<Option<(Vec<u8>, usize, usize)>>>,
     stop_flag: Arc<AtomicBool>,
     playback_handle: Option<std::thread::JoinHandle<()>>,
+    active_play_child: Arc<Mutex<Option<Child>>>,
     last_seek_at: Instant,
     last_scrub_t: f64,
     audio_peak: Arc<Mutex<f32>>,
+    shared_time: Arc<Mutex<f64>>,
+    seek_sync: Arc<(Mutex<SeekState>, Condvar)>,
+    seek_generation: Arc<AtomicU64>,
+    active_seek_child: Arc<Mutex<Option<Child>>>,
+    seek_worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl NativePlayer {
     pub fn new() -> Self {
+        let latest_frame = Arc::new(Mutex::new(None));
+        let seek_sync = Arc::new((
+            Mutex::new(SeekState {
+                pending: None,
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+        let seek_generation = Arc::new(AtomicU64::new(0));
+        let active_seek_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+        let seek_spawn_count = Arc::new(AtomicU64::new(0));
+
+        let sync_w = Arc::clone(&seek_sync);
+        let gen_w = Arc::clone(&seek_generation);
+        let child_w = Arc::clone(&active_seek_child);
+        let frame_w = Arc::clone(&latest_frame);
+        let count_w = Arc::clone(&seek_spawn_count);
+
+        let seek_worker = std::thread::spawn(move || {
+            let mut reusable_buf: Vec<u8> = Vec::new();
+            loop {
+                let mut req = {
+                    let (lock, cvar) = &*sync_w;
+                    let Ok(mut st) = lock.lock() else {
+                        break;
+                    };
+                    while st.pending.is_none() && !st.shutdown {
+                        let Ok(next_st) = cvar.wait(st) else {
+                            return;
+                        };
+                        st = next_st;
+                    }
+                    if st.shutdown {
+                        break;
+                    }
+                    let Some(r) = st.pending.take() else {
+                        continue;
+                    };
+                    r
+                };
+
+                // Coalesce burst scrub events cleanly using Condvar timeout so Drop wakes instantly
+                if req.fast_scrub {
+                    let (lock, cvar) = &*sync_w;
+                    if let Ok(mut st) = lock.lock() {
+                        if !st.shutdown && st.pending.is_none() {
+                            if let Ok((after, _)) = cvar.wait_timeout(st, Duration::from_millis(30)) {
+                                st = after;
+                            } else {
+                                continue;
+                            }
+                        }
+                        if st.shutdown {
+                            break;
+                        }
+                        if let Some(newer) = st.pending.take() {
+                            req = newer;
+                        }
+                    }
+                }
+
+                // Drain any newer pending request queued right before spawn
+                if let Ok(mut st) = sync_w.0.lock() {
+                    if st.shutdown {
+                        break;
+                    }
+                    if let Some(newer) = st.pending.take() {
+                        req = newer;
+                    }
+                }
+
+                if gen_w.load(Ordering::SeqCst) != req.generation {
+                    let has_newer = sync_w.0.lock().map(|s| s.pending.is_some()).unwrap_or(false);
+                    if has_newer {
+                        continue;
+                    }
+                }
+
+                let Ok(ffmpeg) = find_ffmpeg() else {
+                    continue;
+                };
+
+                let mut cmd = Command::new(ffmpeg);
+                background_cmd(&mut cmd);
+                let mut args = vec![
+                    "-nostdin".to_string(),
+                    "-loglevel".to_string(),
+                    "error".to_string(),
+                    "-threads".to_string(),
+                    "1".to_string(),
+                ];
+                if req.fast_scrub {
+                    args.push("-noaccurate_seek".to_string());
+                }
+                args.extend([
+                    "-ss".to_string(),
+                    format!("{:.3}", req.t),
+                    "-i".to_string(),
+                    req.path.clone(),
+                    "-an".to_string(),
+                    "-sn".to_string(),
+                    "-dn".to_string(),
+                    "-frames:v".to_string(),
+                    "1".to_string(),
+                    "-vf".to_string(),
+                    format!("scale={}:{}:flags=fast_bilinear", req.w, req.h),
+                    "-f".to_string(),
+                    "rawvideo".to_string(),
+                    "-pix_fmt".to_string(),
+                    "rgb24".to_string(),
+                    "pipe:1".to_string(),
+                ]);
+                cmd.args(&args).stdout(Stdio::piped()).stderr(Stdio::null());
+
+                count_w.fetch_add(1, Ordering::SeqCst);
+                let Ok(mut child) = cmd.spawn() else {
+                    continue;
+                };
+                // Take stdout BEFORE placing child into active_seek_child so kill() never deadlocks
+                let Some(mut stdout) = child.stdout.take() else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    continue;
+                };
+                if let Ok(mut ch_g) = child_w.lock() {
+                    *ch_g = Some(child);
+                }
+
+                let need = req.w * req.h * 3;
+                if reusable_buf.len() != need {
+                    reusable_buf.resize(need, 0);
+                }
+                let read_ok = stdout.read_exact(&mut reusable_buf).is_ok();
+                drop(stdout);
+
+                let status_ok = if let Ok(mut ch_g) = child_w.lock() {
+                    if let Some(mut ch) = ch_g.take() {
+                        ch.wait().map(|s| s.success()).unwrap_or(false)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+
+                if read_ok && status_ok {
+                    let is_latest = gen_w.load(Ordering::SeqCst) == req.generation;
+                    if let Ok(mut g) = frame_w.lock() {
+                        if is_latest || g.is_none() {
+                            *g = Some((reusable_buf.clone(), req.w, req.h));
+                        }
+                    }
+                    req.ctx.request_repaint();
+                }
+            }
+        });
+
         Self {
             is_playing: false,
             current_time: 0.0,
@@ -38,18 +218,42 @@ impl NativePlayer {
             frame_h: 360,
             texture: None,
             peak_db: -60.0,
-            latest_frame: Arc::new(Mutex::new(None)),
+            seek_spawn_count,
+            latest_frame,
             stop_flag: Arc::new(AtomicBool::new(false)),
             playback_handle: None,
+            active_play_child: Arc::new(Mutex::new(None)),
             last_seek_at: Instant::now() - Duration::from_secs(5),
             last_scrub_t: -1.0,
             audio_peak: Arc::new(Mutex::new(-60.0)),
+            shared_time: Arc::new(Mutex::new(0.0)),
+            seek_sync,
+            seek_generation,
+            active_seek_child,
+            seek_worker: Some(seek_worker),
         }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn has_pending_frame(&self) -> bool {
+        self.texture.is_some()
+            || self
+                .latest_frame
+                .lock()
+                .map(|g| g.is_some())
+                .unwrap_or(false)
     }
 
     pub fn stop(&mut self) {
         self.is_playing = false;
         self.stop_flag.store(true, Ordering::SeqCst);
+        // Kill active playback ffmpeg BEFORE join() so UI thread unblocks in <1ms
+        if let Ok(mut ch_g) = self.active_play_child.lock() {
+            if let Some(mut ch) = ch_g.take() {
+                let _ = ch.kill();
+                let _ = ch.wait();
+            }
+        }
         if let Some(h) = self.playback_handle.take() {
             let _ = h.join();
         }
@@ -57,53 +261,51 @@ impl NativePlayer {
     }
 
     pub fn seek_single_frame(&mut self, meta: &ProjectMeta, t: f64, ctx: &Context) {
+        self.seek_frame(meta, t, false, ctx);
+    }
+
+    pub fn seek_frame(&mut self, meta: &ProjectMeta, t: f64, fast_scrub: bool, ctx: &Context) {
         let clamped = t.clamp(0.0, (meta.duration - 0.05).max(0.0));
         self.current_time = clamped;
-        if (clamped - self.last_scrub_t).abs() < 0.02 && self.last_seek_at.elapsed() < Duration::from_millis(45) {
+        if let Ok(mut st) = self.shared_time.lock() {
+            *st = clamped;
+        }
+        if fast_scrub
+            && (clamped - self.last_scrub_t).abs() < 0.015
+            && self.last_seek_at.elapsed() < Duration::from_millis(30)
+        {
             return;
         }
-        self.last_scrub_t = clamped;
-        self.last_seek_at = Instant::now();
 
-        let Ok(ffmpeg) = find_ffmpeg() else {
-            return;
-        };
-        let path = meta.path.clone();
-        let w = 640_usize;
-        let h = (((meta.height as f64 / meta.width.max(1) as f64) * w as f64).round() as usize / 2 * 2).clamp(180, 720);
-        let latest = Arc::clone(&self.latest_frame);
-        let ctx_c = ctx.clone();
-
-        std::thread::spawn(move || {
-            let mut cmd = Command::new(ffmpeg);
-            no_window(&mut cmd);
-            cmd.args([
-                "-ss",
-                &format!("{clamped:.3}"),
-                "-i",
-                &path,
-                "-frames:v",
-                "1",
-                "-vf",
-                &format!("scale={w}:{h}"),
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "rgb24",
-                "pipe:1",
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-
-            if let Ok(out) = cmd.output() {
-                if out.status.success() && out.stdout.len() >= w * h * 3 {
-                    if let Ok(mut g) = latest.lock() {
-                        *g = Some((out.stdout[..w * h * 3].to_vec(), w, h));
-                    }
-                    ctx_c.request_repaint();
+        // Cancel a stale running ffmpeg seek without blocking UI on wait()
+        if !fast_scrub || self.last_seek_at.elapsed() >= Duration::from_millis(60) {
+            if let Ok(mut ch_g) = self.active_seek_child.try_lock() {
+                if let Some(ref mut ch) = *ch_g {
+                    let _ = ch.kill();
                 }
             }
-        });
+            self.last_seek_at = Instant::now();
+        }
+        self.last_scrub_t = clamped;
+
+        let w = 640_usize;
+        let h = (((meta.height as f64 / meta.width.max(1) as f64) * w as f64).round() as usize / 2 * 2)
+            .clamp(180, 720);
+        let gen = self.seek_generation.fetch_add(1, Ordering::SeqCst) + 1;
+
+        let (lock, cvar) = &*self.seek_sync;
+        if let Ok(mut st) = lock.lock() {
+            st.pending = Some(SeekRequest {
+                path: meta.path.clone(),
+                t: clamped,
+                w,
+                h,
+                fast_scrub,
+                generation: gen,
+                ctx: ctx.clone(),
+            });
+            cvar.notify_one();
+        }
     }
 
     pub fn toggle_play(
@@ -133,70 +335,96 @@ impl NativePlayer {
         let duration = meta.duration;
         let has_audio = meta.has_audio;
         let w = 640_usize;
-        let h = (((meta.height as f64 / meta.width.max(1) as f64) * w as f64).round() as usize / 2 * 2).clamp(180, 720);
+        let h = (((meta.height as f64 / meta.width.max(1) as f64) * w as f64).round() as usize / 2 * 2)
+            .clamp(180, 720);
         let latest = Arc::clone(&self.latest_frame);
         let stop = Arc::clone(&self.stop_flag);
         let ctx_c = ctx.clone();
         let peak_arc = Arc::clone(&self.audio_peak);
+        let active_child_arc = Arc::clone(&self.active_play_child);
+        let cur_t_clone = Arc::clone(&self.shared_time);
+        if let Ok(mut ct) = cur_t_clone.lock() {
+            *ct = start_t;
+        }
 
         let play_fps = 24.0 * speed.clamp(0.5, 2.0) as f64;
         let frame_dur = Duration::from_secs_f64(1.0 / play_fps);
-        let cur_time_shared = Arc::new(Mutex::new(start_t));
-        let cur_t_clone = Arc::clone(&cur_time_shared);
-
-        // Extract fast temporary preview WAV for active clip playback
-        let wav_path: Option<PathBuf> = if has_audio && voice_vol > 0.01 {
-            let p = work_dir().join("_preview_audio.wav");
-            let mut acmd = Command::new(&ffmpeg);
-            no_window(&mut acmd);
-            let extract_len = (duration - start_t).min(90.0).max(0.5);
-            acmd.args([
-                "-y",
-                "-ss",
-                &format!("{start_t:.3}"),
-                "-t",
-                &format!("{extract_len:.3}"),
-                "-i",
-                &path,
-                "-vn",
-                "-ac",
-                "1",
-                "-ar",
-                "22050",
-                "-c:a",
-                "pcm_s16le",
-                &p.to_string_lossy(),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-            if acmd.status().map(|s| s.success()).unwrap_or(false) && p.is_file() {
-                Some(p)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
 
         let handle = std::thread::spawn(move || {
-            let _audio_stream = if let Some(ref wp) = wav_path {
-                if let Ok((stream, handle)) = OutputStream::try_default() {
-                    if let Ok(sink) = Sink::try_new(&handle) {
-                        sink.set_volume(voice_vol.clamp(0.0, 2.0));
-                        sink.set_speed(speed.clamp(0.5, 2.0));
-                        if let Ok(f) = File::open(wp) {
-                            if let Ok(dec) = rodio::Decoder::new(BufReader::new(f)) {
-                                sink.append(dec);
-                                Some((stream, sink))
+            // 1. Extract temporary preview WAV cleanly inside worker thread (never block UI)
+            let wav_path: Option<PathBuf> = if has_audio && voice_vol > 0.01 && !stop.load(Ordering::SeqCst) {
+                let p = work_dir().join("_preview_audio.wav");
+                let extract_start = if loop_clip { clip_start } else { start_t };
+                let extract_len = if loop_clip {
+                    (clip_end - clip_start).clamp(0.5, 60.0)
+                } else {
+                    (duration - start_t).clamp(0.5, 60.0)
+                };
+                let mut acmd = Command::new(&ffmpeg);
+                background_cmd(&mut acmd);
+                acmd.args([
+                    "-y",
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-threads",
+                    "1",
+                    "-ss",
+                    &format!("{extract_start:.3}"),
+                    "-t",
+                    &format!("{extract_len:.3}"),
+                    "-i",
+                    &path,
+                    "-vn",
+                    "-sn",
+                    "-dn",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "22050",
+                    "-c:a",
+                    "pcm_s16le",
+                    &p.to_string_lossy(),
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+
+                if let Ok(ach) = acmd.spawn() {
+                    if let Ok(mut g) = active_child_arc.lock() {
+                        *g = Some(ach);
+                    }
+                    loop {
+                        if stop.load(Ordering::SeqCst) {
+                            if let Ok(mut g) = active_child_arc.lock() {
+                                if let Some(mut ch) = g.take() {
+                                    let _ = ch.kill();
+                                    let _ = ch.wait();
+                                }
+                            }
+                            break;
+                        }
+                        let done = if let Ok(mut g) = active_child_arc.lock() {
+                            if let Some(ref mut ch) = *g {
+                                matches!(ch.try_wait(), Ok(Some(_)) | Err(_))
                             } else {
-                                None
+                                true
                             }
                         } else {
-                            None
+                            true
+                        };
+                        if done {
+                            if let Ok(mut g) = active_child_arc.lock() {
+                                if let Some(mut ch) = g.take() {
+                                    let _ = ch.wait();
+                                }
+                            }
+                            break;
                         }
-                    } else {
-                        None
+                        std::thread::sleep(Duration::from_millis(12));
                     }
+                }
+                if !stop.load(Ordering::SeqCst) && p.is_file() {
+                    Some(p)
                 } else {
                     None
                 }
@@ -204,16 +432,57 @@ impl NativePlayer {
                 None
             };
 
-            let spawn_reader = |ss: f64| -> Option<Child> {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+
+            let audio_ctx: Option<(OutputStream, Sink)> = wav_path.as_ref().and_then(|_| {
+                let (stream, handle) = OutputStream::try_default().ok()?;
+                let sink = Sink::try_new(&handle).ok()?;
+                sink.set_volume(voice_vol.clamp(0.0, 2.0));
+                sink.set_speed(speed.clamp(0.5, 2.0));
+                Some((stream, sink))
+            });
+
+            let append_audio = |seek_in_wav: f64| {
+                if let (Some(ref wp), Some((_, ref sink))) = (&wav_path, &audio_ctx) {
+                    sink.clear();
+                    if let Ok(f) = File::open(wp) {
+                        if let Ok(dec) = rodio::Decoder::new(BufReader::new(f)) {
+                            use rodio::Source;
+                            let skip_d = Duration::from_secs_f64(seek_in_wav.max(0.0));
+                            sink.append(dec.skip_duration(skip_d));
+                            sink.play();
+                        }
+                    }
+                }
+            };
+
+            let spawn_reader = |ss: f64| -> Option<(Child, std::process::ChildStdout)> {
+                let seg_dur = if loop_clip {
+                    (clip_end - ss).clamp(0.2, 120.0)
+                } else {
+                    (duration - ss).clamp(0.2, 600.0)
+                };
                 let mut cmd = Command::new(&ffmpeg);
-                no_window(&mut cmd);
+                background_cmd(&mut cmd);
                 cmd.args([
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-threads",
+                    "2",
                     "-ss",
                     &format!("{ss:.3}"),
+                    "-t",
+                    &format!("{seg_dur:.3}"),
                     "-i",
                     &path,
+                    "-an",
+                    "-sn",
+                    "-dn",
                     "-vf",
-                    &format!("fps=24,scale={w}:{h}"),
+                    &format!("fps=24,scale={w}:{h}:flags=fast_bilinear"),
                     "-f",
                     "rawvideo",
                     "-pix_fmt",
@@ -222,52 +491,96 @@ impl NativePlayer {
                 ])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
-                cmd.spawn().ok()
+                let mut ch = cmd.spawn().ok()?;
+                let out = ch.stdout.take()?;
+                Some((ch, out))
             };
 
             let mut t_pos = start_t;
-            let mut child = spawn_reader(t_pos);
+            let init_audio_offset = if loop_clip {
+                (start_t - clip_start).max(0.0)
+            } else {
+                0.0
+            };
+            append_audio(init_audio_offset);
+
+            let mut cur_stdout = if let Some((ch, out)) = spawn_reader(t_pos) {
+                if let Ok(mut g) = active_child_arc.lock() {
+                    *g = Some(ch);
+                }
+                Some(out)
+            } else {
+                None
+            };
+
             let frame_bytes = w * h * 3;
             let mut buf = vec![0u8; frame_bytes];
             let mut tick_idx = 0_u64;
 
             while !stop.load(Ordering::SeqCst) {
                 let tick_start = Instant::now();
-                let read_ok = if let Some(ref mut ch) = child {
-                    if let Some(ref mut out) = ch.stdout {
-                        out.read_exact(&mut buf).is_ok()
-                    } else {
-                        false
-                    }
+                let read_ok = if let Some(ref mut out) = cur_stdout {
+                    out.read_exact(&mut buf).is_ok()
                 } else {
                     false
                 };
 
                 if !read_ok {
-                    if let Some(mut ch) = child.take() {
-                        let _ = ch.kill();
-                        let _ = ch.wait();
+                    cur_stdout = None;
+                    if let Ok(mut g) = active_child_arc.lock() {
+                        if let Some(mut ch) = g.take() {
+                            let _ = ch.kill();
+                            let _ = ch.wait();
+                        }
                     }
-                    if loop_clip {
+                    if loop_clip && !stop.load(Ordering::SeqCst) {
                         t_pos = clip_start;
-                        child = spawn_reader(t_pos);
-                        continue;
-                    } else {
-                        break;
+                        append_audio(0.0);
+                        if let Some((ch, out)) = spawn_reader(t_pos) {
+                            if let Ok(mut g) = active_child_arc.lock() {
+                                *g = Some(ch);
+                            }
+                            cur_stdout = Some(out);
+                            continue;
+                        }
                     }
+                    break;
                 }
 
+                // Swap buffer cleanly instead of cloning full frame every tick
+                let mut next_buf = Vec::new();
                 if let Ok(mut g) = latest.lock() {
-                    *g = Some((buf.clone(), w, h));
+                    if let Some((old_vec, _, _)) = g.take() {
+                        if old_vec.len() == frame_bytes {
+                            next_buf = old_vec;
+                        }
+                    }
+                    let frame_vec = std::mem::take(&mut buf);
+                    *g = Some((frame_vec, w, h));
                 }
+                if next_buf.len() == frame_bytes {
+                    buf = next_buf;
+                } else {
+                    buf.resize(frame_bytes, 0);
+                }
+
                 t_pos += 1.0 / 24.0;
-                if loop_clip && t_pos >= clip_end {
-                    if let Some(mut ch) = child.take() {
-                        let _ = ch.kill();
-                        let _ = ch.wait();
+                if loop_clip && t_pos >= clip_end && !stop.load(Ordering::SeqCst) {
+                    cur_stdout = None;
+                    if let Ok(mut g) = active_child_arc.lock() {
+                        if let Some(mut ch) = g.take() {
+                            let _ = ch.kill();
+                            let _ = ch.wait();
+                        }
                     }
                     t_pos = clip_start;
-                    child = spawn_reader(t_pos);
+                    append_audio(0.0);
+                    if let Some((ch, out)) = spawn_reader(t_pos) {
+                        if let Ok(mut g) = active_child_arc.lock() {
+                            *g = Some(ch);
+                        }
+                        cur_stdout = Some(out);
+                    }
                 }
 
                 if let Ok(mut ct) = cur_t_clone.lock() {
@@ -290,9 +603,15 @@ impl NativePlayer {
                 }
             }
 
-            if let Some(mut ch) = child.take() {
-                let _ = ch.kill();
-                let _ = ch.wait();
+            drop(cur_stdout);
+            if let Ok(mut g) = active_child_arc.lock() {
+                if let Some(mut ch) = g.take() {
+                    let _ = ch.kill();
+                    let _ = ch.wait();
+                }
+            }
+            if let Some((_, ref sink)) = audio_ctx {
+                sink.stop();
             }
             if let Ok(mut pk) = peak_arc.lock() {
                 *pk = -60.0;
@@ -302,8 +621,6 @@ impl NativePlayer {
         });
 
         self.playback_handle = Some(handle);
-        // Keep current_time synced on poll
-        let _ = cur_time_shared;
     }
 
     pub fn poll_frame(&mut self, ctx: &Context) {
@@ -326,7 +643,9 @@ impl NativePlayer {
             self.peak_db = *pk;
         }
         if self.is_playing {
-            self.current_time += ctx.input(|i| i.unstable_dt as f64).min(0.08);
+            if let Ok(ct) = self.shared_time.lock() {
+                self.current_time = *ct;
+            }
         }
     }
 
@@ -428,7 +747,7 @@ impl NativePlayer {
             let fill = Color32::from_rgba_unmultiplied(255, 69, 58, 36);
             p.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + top_h)), 0.0, fill);
             p.rect_filled(Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - bot_h), rect.max), 0.0, fill);
-            p.rect_stroke(rect.shrink(6.0), 4.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 70)));
+            p.rect_stroke(rect.shrink(6.0), 4.0, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 70)));
         }
 
         // Draggable CapCut Banner Overlay
@@ -469,13 +788,34 @@ impl NativePlayer {
         }
 
         // Frame border
-        p.rect_stroke(rect, 10.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 26)));
+        p.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 26)));
 
         // Bypass pill indicator
         if bypass {
             let pill = Rect::from_min_size(rect.min + Vec2::new(10.0, 10.0), Vec2::new(100.0, 22.0));
             p.rect_filled(pill, 6.0, Color32::from_rgba_unmultiplied(245, 245, 247, 230));
             p.text(pill.center(), egui::Align2::CENTER_CENTER, "ОРИГИНАЛ", egui::FontId::proportional(11.0), Color32::BLACK);
+        }
+    }
+}
+
+impl Drop for NativePlayer {
+    fn drop(&mut self) {
+        self.stop();
+        if let Ok(mut ch_g) = self.active_seek_child.lock() {
+            if let Some(mut ch) = ch_g.take() {
+                let _ = ch.kill();
+                let _ = ch.wait();
+            }
+        }
+        let (lock, cvar) = &*self.seek_sync;
+        if let Ok(mut st) = lock.lock() {
+            st.pending = None;
+            st.shutdown = true;
+            cvar.notify_all();
+        }
+        if let Some(h) = self.seek_worker.take() {
+            let _ = h.join();
         }
     }
 }

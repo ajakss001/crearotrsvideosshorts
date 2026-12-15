@@ -1,16 +1,19 @@
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use std::time::{Duration, Instant};
 
 use egui::{Color32, FontData, FontDefinitions, FontFamily, Key, RichText, Rounding, Stroke, Vec2};
 
 use crate::audio_sfx::{play_sfx_preview, SFX_CATALOG};
 use crate::ffmpeg::{
-    cleanup_temp_work_dirs, detect_music_beats, extract_waveform_peaks, find_ffmpeg, no_window,
-    nvenc_available, output_dir, probe_video,
+    cleanup_temp_work_dirs, detect_music_beats, find_ffmpeg, no_window, nvenc_available,
+    output_dir, probe_video,
 };
-use crate::highlights::{analyze_hook_native, find_highlights_native};
+use crate::highlights::{analyze_hook_native, analyze_video_streaming};
 use crate::models::{
     AnalyzePreset, AspectRatio, AudioPreset, AudioSettings, BannerStyle, CapcutFilter, ClipItem, CompressorMode,
     CropMode, CropSettings, EffectsSettings, HookReport, HookVfx, LumetriPreset, ProjectMeta,
@@ -18,7 +21,7 @@ use crate::models::{
     TrailerSettings, TrailerTransition, UserPreset,
 };
 use crate::player::NativePlayer;
-use crate::renderer::{spawn_render_job, RenderConfig, RenderJobState};
+use crate::renderer::{spawn_render_job, RenderConfig, RenderControl, RenderJobState};
 use crate::timeline::TimelineWidget;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,8 +66,13 @@ pub struct ShortCutApp {
     ffmpeg_ok: bool,
     nvenc_ok: bool,
     analyze_pending: Arc<Mutex<Option<(Vec<ClipItem>, Vec<f32>)>>>,
+    analyze_cancel: Arc<AtomicBool>,
     analyzing: bool,
+    beats_pending: Arc<Mutex<Option<(String, Vec<f64>)>>>,
+    hook_pending: Arc<Mutex<Option<HookReport>>>,
+    hook_analyzing: bool,
     render_state: Arc<Mutex<RenderJobState>>,
+    render_ctrl: Option<RenderControl>,
 }
 
 impl ShortCutApp {
@@ -105,8 +113,13 @@ impl ShortCutApp {
             ffmpeg_ok,
             nvenc_ok,
             analyze_pending: Arc::new(Mutex::new(None)),
+            analyze_cancel: Arc::new(AtomicBool::new(false)),
             analyzing: false,
+            beats_pending: Arc::new(Mutex::new(None)),
+            hook_pending: Arc::new(Mutex::new(None)),
+            hook_analyzing: false,
             render_state: Arc::new(Mutex::new(RenderJobState::default())),
+            render_ctrl: None,
         }
     }
 
@@ -138,8 +151,12 @@ impl ShortCutApp {
         let Some(ref meta) = self.project else {
             return;
         };
-        if self.analyzing {
-            return;
+        // Cancel any previous in-flight analysis cleanly before starting a new pass
+        self.analyze_cancel.store(true, Ordering::SeqCst);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.analyze_cancel = Arc::clone(&cancel);
+        if let Ok(mut g) = self.analyze_pending.lock() {
+            *g = None;
         }
         self.analyzing = true;
         let path = meta.path.clone();
@@ -149,12 +166,13 @@ impl ShortCutApp {
         let ctx_c = ctx.clone();
 
         std::thread::spawn(move || {
-            let clips = find_highlights_native(&path, dur, &preset);
-            let peaks = extract_waveform_peaks(&path, 500);
-            if let Ok(mut g) = out_arc.lock() {
-                *g = Some((clips, peaks));
+            let (clips, peaks) = analyze_video_streaming(&path, dur, &preset, 500, &cancel);
+            if !cancel.load(Ordering::Relaxed) {
+                if let Ok(mut g) = out_arc.lock() {
+                    *g = Some((clips, peaks));
+                }
+                ctx_c.request_repaint();
             }
-            ctx_c.request_repaint();
         });
     }
 
@@ -236,7 +254,7 @@ impl ShortCutApp {
         self.show_toast(format!("Разрезано на {:.1}с", t), false);
     }
 
-    fn start_export(&mut self) {
+    fn start_export(&mut self, ctx: &egui::Context) {
         let Some(ref meta) = self.project else {
             self.show_toast("Сначала откройте видеофайл.", true);
             return;
@@ -270,7 +288,9 @@ impl ShortCutApp {
             subtitles: self.subtitles.clone(),
             words: self.words.clone(),
         };
-        spawn_render_job(cfg, Arc::clone(&self.render_state));
+        let ctrl = RenderControl::new(Some(ctx.clone()));
+        self.render_ctrl = Some(ctrl.clone());
+        spawn_render_job(cfg, Arc::clone(&self.render_state), ctrl);
     }
 
     fn handle_hotkeys(&mut self, ctx: &egui::Context) {
@@ -334,12 +354,16 @@ impl ShortCutApp {
 
 impl eframe::App for ShortCutApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.analyze_cancel.store(true, Ordering::SeqCst);
+        if let Some(ref c) = self.render_ctrl {
+            c.cancel();
+        }
         self.player.stop();
         cleanup_temp_work_dirs();
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // 1. Poll background analysis results
+        // 1. Poll background analysis, music beats & hook audit results
         if self.analyzing {
             let taken = self.analyze_pending.lock().ok().and_then(|mut g| g.take());
             if let Some((clips, peaks)) = taken {
@@ -350,6 +374,16 @@ impl eframe::App for ShortCutApp {
                     self.select_clip(0, ctx);
                 }
             }
+        }
+        if let Some((music_path, beats)) = self.beats_pending.lock().ok().and_then(|mut g| g.take()) {
+            let n_beats = beats.len();
+            self.music_beats = beats;
+            self.audio.music_path = Some(music_path);
+            self.show_toast(format!("Музыка загружена ({n_beats} битов)"), false);
+        }
+        if let Some(rep) = self.hook_pending.lock().ok().and_then(|mut g| g.take()) {
+            self.hook_analyzing = false;
+            self.hook_report = Some(rep);
         }
 
         // 2. Poll player frames & drag-and-drop video files
@@ -370,7 +404,7 @@ impl eframe::App for ShortCutApp {
         // --- TOP BAR (Native Apple Pro Toolbar) ---
         egui::TopBottomPanel::top("topbar")
             .exact_height(50.0)
-            .frame(egui::Frame::none().fill(Color32::from_rgb(14, 14, 16)).inner_margin(egui::Margin::symmetric(14.0, 8.0)).stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 20))))
+            .frame(egui::Frame::none().fill(Color32::from_rgb(14, 14, 16)).inner_margin(egui::Margin::symmetric(14.0, 8.0)).stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 20))))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.label(RichText::new("ShortCut Studio").strong().size(16.0).color(Color32::from_rgb(245, 245, 247)));
@@ -397,7 +431,7 @@ impl eframe::App for ShortCutApp {
                             .fill(Color32::from_rgb(245, 245, 247))
                             .rounding(Rounding::same(8.0));
                         if ui.add_enabled(self.project.is_some() && !is_rendering, exp_btn).clicked() {
-                            self.start_export();
+                            self.start_export(ctx);
                         }
 
                         if ui.button("Папка output").clicked() {
@@ -426,12 +460,22 @@ impl eframe::App for ShortCutApp {
         // --- BOTTOM EXPORT FOOTER ---
         egui::TopBottomPanel::bottom("export_bar")
             .exact_height(46.0)
-            .frame(egui::Frame::none().fill(Color32::from_rgb(12, 12, 14)).inner_margin(egui::Margin::symmetric(14.0, 8.0)).stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18))))
+            .frame(egui::Frame::none().fill(Color32::from_rgb(12, 12, 14)).inner_margin(egui::Margin::symmetric(14.0, 8.0)).stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18))))
             .show(ctx, |ui| {
                 let st = self.render_state.lock().map(|s| s.clone()).unwrap_or_default();
                 ui.horizontal_centered(|ui| {
                     if st.running || st.progress > 0.0 {
                         ui.add(egui::ProgressBar::new((st.progress / 100.0).clamp(0.0, 1.0)).desired_width(220.0).show_percentage());
+                        if st.running {
+                            let cancel_btn = egui::Button::new(RichText::new("Отмена").size(11.5).color(Color32::WHITE))
+                                .fill(Color32::from_rgb(200, 48, 42))
+                                .rounding(Rounding::same(6.0));
+                            if ui.add(cancel_btn).clicked() {
+                                if let Some(ref c) = self.render_ctrl {
+                                    c.cancel();
+                                }
+                            }
+                        }
                         ui.label(RichText::new(&st.message).size(12.0).color(Color32::from_rgb(215, 215, 220)));
                     } else {
                         ui.label(RichText::new("100% Офлайн • Файлы открываются с диска без копирования").size(12.0).color(Color32::from_rgb(142, 142, 147)));
@@ -454,7 +498,7 @@ impl eframe::App for ShortCutApp {
         egui::SidePanel::left("clips_panel")
             .default_width(250.0)
             .width_range(210.0..=340.0)
-            .frame(egui::Frame::none().fill(Color32::from_rgb(14, 14, 16)).inner_margin(egui::Margin::same(10.0)).stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18))))
+            .frame(egui::Frame::none().fill(Color32::from_rgb(14, 14, 16)).inner_margin(egui::Margin::same(10.0)).stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18))))
             .show(ctx, |ui| {
                 ui.label(RichText::new("Режим авто-анализа").size(11.5).color(Color32::from_rgb(142, 142, 147)));
                 ui.horizontal_wrapped(|ui| {
@@ -512,7 +556,7 @@ impl eframe::App for ShortCutApp {
                         let brd = if is_act { Color32::from_rgb(245, 245, 247) } else { Color32::from_rgba_unmultiplied(255, 255, 255, 18) };
                         egui::Frame::none()
                             .fill(bg)
-                            .stroke(Stroke::new(1.0, brd))
+                            .stroke(Stroke::new(1.0_f32, brd))
                             .rounding(Rounding::same(8.0))
                             .inner_margin(egui::Margin::same(8.0))
                             .show(ui, |ui| {
@@ -568,7 +612,7 @@ impl eframe::App for ShortCutApp {
         egui::SidePanel::right("inspector_panel")
             .default_width(355.0)
             .width_range(310.0..=460.0)
-            .frame(egui::Frame::none().fill(Color32::from_rgb(14, 14, 16)).inner_margin(egui::Margin::same(10.0)).stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18))))
+            .frame(egui::Frame::none().fill(Color32::from_rgb(14, 14, 16)).inner_margin(egui::Margin::same(10.0)).stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18))))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     for (t, lbl) in [
@@ -593,7 +637,7 @@ impl eframe::App for ShortCutApp {
                     InspectorTab::Frame => self.ui_tab_frame(ui),
                     InspectorTab::ColorFx => self.ui_tab_color(ui),
                     InspectorTab::Text => self.ui_tab_text(ui),
-                    InspectorTab::Audio => self.ui_tab_audio(ui),
+                    InspectorTab::Audio => self.ui_tab_audio(ui, ctx),
                     InspectorTab::HookAi => self.ui_tab_hook(ui, ctx),
                 });
             });
@@ -681,7 +725,7 @@ impl eframe::App for ShortCutApp {
 
                 // GPU Multi-Track Timeline
                 let dur = self.project.as_ref().map(|m| m.duration).unwrap_or(0.0);
-                let (seeked, _) = self.timeline.show(
+                let (seeked, is_fast_scrub, _) = self.timeline.show(
                     ui,
                     dur,
                     &mut self.player.current_time,
@@ -693,8 +737,10 @@ impl eframe::App for ShortCutApp {
                 );
                 if seeked {
                     if let Some(ref meta) = self.project {
-                        self.player.stop();
-                        self.player.seek_single_frame(meta, self.player.current_time, ctx);
+                        if self.player.is_playing {
+                            self.player.stop();
+                        }
+                        self.player.seek_frame(meta, self.player.current_time, is_fast_scrub, ctx);
                     }
                 }
 
@@ -799,7 +845,7 @@ impl eframe::App for ShortCutApp {
                     let brd = if is_err { Color32::from_rgb(255, 69, 58) } else { Color32::from_rgba_unmultiplied(255, 255, 255, 45) };
                     egui::Frame::none()
                         .fill(Color32::from_rgb(24, 24, 28))
-                        .stroke(Stroke::new(1.0, brd))
+                        .stroke(Stroke::new(1.0_f32, brd))
                         .rounding(Rounding::same(10.0))
                         .inner_margin(egui::Margin::symmetric(14.0, 9.0))
                         .show(ui, |ui| {
@@ -1025,7 +1071,7 @@ impl ShortCutApp {
         });
     }
 
-    fn ui_tab_audio(&mut self, ui: &mut egui::Ui) {
+    fn ui_tab_audio(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         egui::CollapsingHeader::new("Мастеринг голоса и Лимитер").default_open(true).show(ui, |ui| {
             let prev = self.audio.audio_preset.clone();
             egui::ComboBox::from_label("Пресет звука")
@@ -1114,9 +1160,17 @@ impl ShortCutApp {
                         .pick_file()
                     {
                         let s = p.to_string_lossy().to_string();
-                        self.music_beats = detect_music_beats(&s);
-                        self.audio.music_path = Some(s);
-                        self.show_toast(format!("Музыка загружена ({} битов)", self.music_beats.len()), false);
+                        self.audio.music_path = Some(s.clone());
+                        let pending = Arc::clone(&self.beats_pending);
+                        let ctx_c = ctx.clone();
+                        std::thread::spawn(move || {
+                            let beats = detect_music_beats(&s);
+                            if let Ok(mut g) = pending.lock() {
+                                *g = Some((s, beats));
+                            }
+                            ctx_c.request_repaint();
+                        });
+                        self.show_toast("Музыка загружена, анализ битов...", false);
                     }
                 }
                 if self.audio.music_path.is_some() && ui.small_button("Убрать").clicked() {
@@ -1167,10 +1221,23 @@ impl ShortCutApp {
     fn ui_tab_hook(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Офлайн аудит первых 5 сек").strong());
-            if ui.button("Анализировать").clicked() {
+            if ui.add_enabled(!self.hook_analyzing, egui::Button::new(if self.hook_analyzing { "Анализ..." } else { "Анализировать" })).clicked() {
                 if let (Some(ref meta), Some(aidx)) = (&self.project, self.active_clip_idx) {
                     if let Some(c) = self.clips.get(aidx) {
-                        self.hook_report = Some(analyze_hook_native(&meta.path, c.start, c.end, &self.effects.banner_text));
+                        self.hook_analyzing = true;
+                        let p = meta.path.clone();
+                        let cs = c.start;
+                        let ce = c.end;
+                        let btxt = self.effects.banner_text.clone();
+                        let pending = Arc::clone(&self.hook_pending);
+                        let ctx_c = ctx.clone();
+                        std::thread::spawn(move || {
+                            let rep = analyze_hook_native(&p, cs, ce, &btxt);
+                            if let Ok(mut g) = pending.lock() {
+                                *g = Some(rep);
+                            }
+                            ctx_c.request_repaint();
+                        });
                     }
                 }
             }
@@ -1178,7 +1245,10 @@ impl ShortCutApp {
         ui.add_space(6.0);
         if let Some(rep) = self.hook_report.clone() {
             ui.label(RichText::new(format!("Hook Score: {} / 100", rep.total_score)).size(22.0).strong());
-            ui.label(format!("Аудио: {}  •  Визуал: {}  •  Текст: {}", rep.audio_score, rep.visual_score, rep.speech_score));
+            ui.label(format!(
+                "Аудио: {}  •  Визуал: {}  •  Текст: {}  •  Пауза: {:.1}с",
+                rep.audio_score, rep.visual_score, rep.speech_score, rep.leading_silence_sec
+            ));
             ui.separator();
             for s in rep.suggestions {
                 ui.horizontal(|ui| {
@@ -1237,13 +1307,13 @@ fn apply_apple_dark_theme(ctx: &egui::Context) {
     visuals.faint_bg_color = Color32::from_rgb(22, 22, 26);
     visuals.extreme_bg_color = Color32::from_rgb(8, 8, 10);
     visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(22, 22, 25);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(220, 220, 225));
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(220, 220, 225));
     visuals.widgets.inactive.bg_fill = Color32::from_rgb(28, 28, 32);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 22));
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22));
     visuals.widgets.hovered.bg_fill = Color32::from_rgb(44, 44, 48);
     visuals.widgets.active.bg_fill = Color32::from_rgb(64, 64, 70);
     visuals.selection.bg_fill = Color32::from_rgb(245, 245, 247);
-    visuals.selection.stroke = Stroke::new(1.0, Color32::BLACK);
+    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::BLACK);
     visuals.widgets.inactive.rounding = Rounding::same(7.0);
     visuals.widgets.hovered.rounding = Rounding::same(7.0);
     visuals.widgets.active.rounding = Rounding::same(7.0);

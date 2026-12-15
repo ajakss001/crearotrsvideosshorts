@@ -1,5 +1,7 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 #[cfg(windows)]
@@ -9,6 +11,8 @@ use crate::models::ProjectMeta;
 
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x08000000;
+#[cfg(windows)]
+pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x00004000;
 
 static NVENC_CACHE: OnceLock<bool> = OnceLock::new();
 
@@ -16,6 +20,14 @@ pub fn no_window(cmd: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
         cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+pub fn background_cmd(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
     }
     cmd
 }
@@ -219,20 +231,63 @@ pub fn probe_video(video_path: &str) -> Result<ProjectMeta, String> {
     })
 }
 
-pub fn extract_pcm_samples(path: &str, sample_rate: u32) -> Vec<f32> {
-    let Ok(ffmpeg) = find_ffmpeg() else {
+pub struct AudioSummary {
+    pub rms_bins: Vec<f32>,
+    pub delta_bins: Vec<f32>,
+    pub waveform_peaks: Vec<f32>,
+}
+
+fn normalize_p95(arr: &[f32]) -> Vec<f32> {
+    if arr.is_empty() {
         return Vec::new();
+    }
+    let mut sorted = arr.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let idx = ((sorted.len() as f32) * 0.95) as usize;
+    let p95 = sorted[idx.min(sorted.len() - 1)];
+    let ref_val = if p95 > 1e-6 { p95 } else { sorted[sorted.len() - 1] };
+    if ref_val <= 1e-6 {
+        return vec![0.0; arr.len()];
+    }
+    arr.iter().map(|&v| (v / ref_val).clamp(0.0, 1.5)).collect()
+}
+
+pub fn extract_audio_summary_streaming(
+    path: &str,
+    duration: f64,
+    bin_sec: f64,
+    num_waveform_bins: usize,
+    cancel: &AtomicBool,
+) -> AudioSummary {
+    let n_bins = (duration / bin_sec.max(0.05)).ceil().max(1.0) as usize;
+    let wf_bins = num_waveform_bins.clamp(60, 1400);
+    let empty = || AudioSummary {
+        rms_bins: vec![0.0; n_bins],
+        delta_bins: vec![0.0; n_bins],
+        waveform_peaks: vec![0.0; wf_bins],
     };
+
+    let Ok(ffmpeg) = find_ffmpeg() else {
+        return empty();
+    };
+    let sr = 4000_usize;
     let mut cmd = Command::new(ffmpeg);
-    no_window(&mut cmd);
+    background_cmd(&mut cmd);
     cmd.args([
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-threads",
+        "1",
         "-i",
         path,
         "-vn",
+        "-sn",
+        "-dn",
         "-ac",
         "1",
         "-ar",
-        &sample_rate.to_string(),
+        &sr.to_string(),
         "-f",
         "s16le",
         "pipe:1",
@@ -240,67 +295,276 @@ pub fn extract_pcm_samples(path: &str, sample_rate: u32) -> Vec<f32> {
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
 
-    let Ok(out) = cmd.output() else {
-        return Vec::new();
+    let Ok(mut child) = cmd.spawn() else {
+        return empty();
     };
-    if !out.status.success() || out.stdout.len() < 2 {
-        return Vec::new();
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return empty();
+    };
+
+    let samples_per_rms = ((sr as f64) * bin_sec).round().max(1.0) as usize;
+    let total_est_samples = (duration * sr as f64).max(wf_bins as f64);
+    let samples_per_wf = (total_est_samples / wf_bins as f64).max(1.0);
+
+    let mut rms_sum_sq = vec![0.0_f64; n_bins];
+    let mut rms_counts = vec![0_usize; n_bins];
+    let mut wf_peaks = vec![0.0_f32; wf_bins];
+
+    let mut buf = [0u8; 16384];
+    let mut carry: Option<u8> = None;
+    let mut sample_idx = 0_usize;
+    let mut cancelled = false;
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            let _ = child.kill();
+            break;
+        }
+        let Ok(n) = stdout.read(&mut buf) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        let mut pos = 0_usize;
+        if let Some(prev_b) = carry.take() {
+            let s = i16::from_le_bytes([prev_b, buf[0]]) as f32 / 32768.0;
+            let rb = (sample_idx / samples_per_rms).min(n_bins - 1);
+            rms_sum_sq[rb] += (s * s) as f64;
+            rms_counts[rb] += 1;
+            let wb = ((sample_idx as f64 / samples_per_wf) as usize).min(wf_bins - 1);
+            let av = s.abs();
+            if av > wf_peaks[wb] {
+                wf_peaks[wb] = av;
+            }
+            sample_idx += 1;
+            pos = 1;
+        }
+        while pos + 1 < n {
+            let s = i16::from_le_bytes([buf[pos], buf[pos + 1]]) as f32 / 32768.0;
+            let rb = (sample_idx / samples_per_rms).min(n_bins - 1);
+            rms_sum_sq[rb] += (s * s) as f64;
+            rms_counts[rb] += 1;
+            let wb = ((sample_idx as f64 / samples_per_wf) as usize).min(wf_bins - 1);
+            let av = s.abs();
+            if av > wf_peaks[wb] {
+                wf_peaks[wb] = av;
+            }
+            sample_idx += 1;
+            pos += 2;
+        }
+        if pos < n {
+            carry = Some(buf[pos]);
+        }
     }
-    let mut samples = Vec::with_capacity(out.stdout.len() / 2);
-    for chunk in out.stdout.chunks_exact(2) {
-        let s = i16::from_le_bytes([chunk[0], chunk[1]]);
-        samples.push(s as f32 / 32768.0);
+    drop(stdout);
+    let _ = child.wait();
+    if cancelled {
+        return empty();
     }
-    samples
+
+    let mut rms_raw = vec![0.0_f32; n_bins];
+    for i in 0..n_bins {
+        if rms_counts[i] > 0 {
+            rms_raw[i] = (rms_sum_sq[i] / rms_counts[i] as f64).sqrt() as f32;
+        }
+    }
+    let mut delta_raw = vec![0.0_f32; n_bins];
+    for i in 1..n_bins {
+        delta_raw[i] = (rms_raw[i] - rms_raw[i - 1]).max(0.0);
+    }
+
+    let max_wf = wf_peaks.iter().cloned().fold(1e-4_f32, f32::max);
+    for v in &mut wf_peaks {
+        *v = (*v / max_wf).clamp(0.0, 1.0);
+    }
+
+    AudioSummary {
+        rms_bins: normalize_p95(&rms_raw),
+        delta_bins: normalize_p95(&delta_raw),
+        waveform_peaks: wf_peaks,
+    }
 }
 
-pub fn extract_waveform_peaks(path: &str, num_bins: usize) -> Vec<f32> {
-    let bins = num_bins.clamp(60, 1400);
-    let samples = extract_pcm_samples(path, 8000);
-    if samples.is_empty() {
-        return vec![0.0; bins];
-    }
-    let step = (samples.len() / bins).max(1);
-    let mut peaks = Vec::with_capacity(bins);
-    let mut max_p = 1e-4_f32;
-    for i in 0..bins {
-        let s = i * step;
-        if s >= samples.len() {
-            peaks.push(0.0);
-            continue;
+pub fn extract_audio_segment_rms(path: &str, start_sec: f64, dur_sec: f64, bin_sec: f64) -> (Vec<f32>, Vec<f32>) {
+    let dur = dur_sec.max(0.2);
+    let n_bins = (dur / bin_sec.max(0.05)).ceil().max(1.0) as usize;
+    let Ok(ffmpeg) = find_ffmpeg() else {
+        return (vec![0.0; n_bins], vec![0.0; n_bins]);
+    };
+    let sr = 8000_usize;
+    let mut cmd = Command::new(ffmpeg);
+    background_cmd(&mut cmd);
+    cmd.args([
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-threads",
+        "1",
+        "-ss",
+        &format!("{:.3}", start_sec.max(0.0)),
+        "-t",
+        &format!("{dur:.3}"),
+        "-i",
+        path,
+        "-vn",
+        "-sn",
+        "-dn",
+        "-ac",
+        "1",
+        "-ar",
+        &sr.to_string(),
+        "-f",
+        "s16le",
+        "pipe:1",
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+
+    let Ok(mut child) = cmd.spawn() else {
+        return (vec![0.0; n_bins], vec![0.0; n_bins]);
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return (vec![0.0; n_bins], vec![0.0; n_bins]);
+    };
+
+    let hop = ((sr as f64) * bin_sec).round().max(1.0) as usize;
+    let mut sum_sq = vec![0.0_f64; n_bins];
+    let mut counts = vec![0_usize; n_bins];
+    let mut buf = [0u8; 8192];
+    let mut carry: Option<u8> = None;
+    let mut sidx = 0_usize;
+
+    while let Ok(n) = stdout.read(&mut buf) {
+        if n == 0 {
+            break;
         }
-        let e = ((i + 1) * step).min(samples.len());
-        let mut p = 0.0_f32;
-        for &v in &samples[s..e] {
-            let av = v.abs();
-            if av > p {
-                p = av;
-            }
+        let mut pos = 0_usize;
+        if let Some(prev_b) = carry.take() {
+            let s = i16::from_le_bytes([prev_b, buf[0]]) as f32 / 32768.0;
+            let b = (sidx / hop).min(n_bins - 1);
+            sum_sq[b] += (s * s) as f64;
+            counts[b] += 1;
+            sidx += 1;
+            pos = 1;
         }
-        if p > max_p {
-            max_p = p;
+        while pos + 1 < n {
+            let s = i16::from_le_bytes([buf[pos], buf[pos + 1]]) as f32 / 32768.0;
+            let b = (sidx / hop).min(n_bins - 1);
+            sum_sq[b] += (s * s) as f64;
+            counts[b] += 1;
+            sidx += 1;
+            pos += 2;
         }
-        peaks.push(p);
+        if pos < n {
+            carry = Some(buf[pos]);
+        }
     }
-    for v in &mut peaks {
-        *v = (*v / max_p).clamp(0.0, 1.0);
+    drop(stdout);
+    let _ = child.wait();
+
+    let mut rms = vec![0.0_f32; n_bins];
+    for i in 0..n_bins {
+        if counts[i] > 0 {
+            rms[i] = (sum_sq[i] / counts[i] as f64).sqrt() as f32;
+        }
     }
-    peaks
+    let mut delta = vec![0.0_f32; n_bins];
+    for i in 1..n_bins {
+        delta[i] = (rms[i] - rms[i - 1]).max(0.0);
+    }
+    (normalize_p95(&rms), normalize_p95(&delta))
 }
 
 pub fn detect_music_beats(music_path: &str) -> Vec<f64> {
-    let sr = 11025_usize;
-    let samples = extract_pcm_samples(music_path, sr as u32);
-    if samples.len() < sr {
+    let Ok(ffmpeg) = find_ffmpeg() else {
         return Vec::new();
-    }
+    };
+    let sr = 11025_usize;
+    let mut cmd = Command::new(ffmpeg);
+    background_cmd(&mut cmd);
+    cmd.args([
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-threads",
+        "1",
+        "-t",
+        "300",
+        "-i",
+        music_path,
+        "-vn",
+        "-sn",
+        "-dn",
+        "-ac",
+        "1",
+        "-ar",
+        &sr.to_string(),
+        "-f",
+        "s16le",
+        "pipe:1",
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+
+    let Ok(mut child) = cmd.spawn() else {
+        return Vec::new();
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Vec::new();
+    };
+
     let hop = sr / 25; // 40ms energy bins
-    let n_bins = samples.len() / hop;
-    let mut energy = Vec::with_capacity(n_bins);
-    for i in 0..n_bins {
-        let slice = &samples[i * hop..(i + 1) * hop];
-        let rms = (slice.iter().map(|&x| x * x).sum::<f32>() / slice.len() as f32).sqrt();
-        energy.push(rms);
+    let mut energy = Vec::new();
+    let mut acc_sq = 0.0_f64;
+    let mut acc_cnt = 0_usize;
+    let mut buf = [0u8; 8192];
+    let mut carry: Option<u8> = None;
+
+    while let Ok(n) = stdout.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        let mut pos = 0_usize;
+        if let Some(prev_b) = carry.take() {
+            let s = i16::from_le_bytes([prev_b, buf[0]]) as f32 / 32768.0;
+            acc_sq += (s * s) as f64;
+            acc_cnt += 1;
+            if acc_cnt >= hop {
+                energy.push((acc_sq / acc_cnt as f64).sqrt() as f32);
+                acc_sq = 0.0;
+                acc_cnt = 0;
+            }
+            pos = 1;
+        }
+        while pos + 1 < n {
+            let s = i16::from_le_bytes([buf[pos], buf[pos + 1]]) as f32 / 32768.0;
+            acc_sq += (s * s) as f64;
+            acc_cnt += 1;
+            if acc_cnt >= hop {
+                energy.push((acc_sq / acc_cnt as f64).sqrt() as f32);
+                acc_sq = 0.0;
+                acc_cnt = 0;
+            }
+            pos += 2;
+        }
+        if pos < n {
+            carry = Some(buf[pos]);
+        }
+    }
+    drop(stdout);
+    let _ = child.wait();
+
+    let n_bins = energy.len();
+    if n_bins < 25 {
+        return Vec::new();
     }
     let mut flux = vec![0.0_f32; n_bins];
     for i in 1..n_bins {
@@ -335,8 +599,11 @@ pub fn detect_silences(
     };
     let dur = (clip_end - clip_start).max(0.2);
     let mut cmd = Command::new(ffmpeg);
-    no_window(&mut cmd);
+    background_cmd(&mut cmd);
     cmd.args([
+        "-nostdin",
+        "-threads",
+        "1",
         "-ss",
         &format!("{clip_start:.3}"),
         "-t",
@@ -344,6 +611,8 @@ pub fn detect_silences(
         "-i",
         video_path,
         "-vn",
+        "-sn",
+        "-dn",
         "-af",
         &format!("silencedetect=noise={threshold_db:.1}dB:d={min_duration:.2}"),
         "-f",

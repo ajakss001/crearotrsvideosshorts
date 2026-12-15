@@ -35,8 +35,9 @@ impl TimelineWidget {
         peaks: &[f32],
         beats: &[f64],
         sfx_markers: &[SfxMarker],
-    ) -> (bool, bool) {
+    ) -> (bool, bool, bool) {
         let mut seeked = false;
+        let mut is_fast_scrub = false;
         let mut bounds_changed = false;
 
         let avail_w = ui.available_width().max(300.0);
@@ -80,35 +81,56 @@ impl TimelineWidget {
                 };
 
                 if duration > 0.0 {
-                    // Ruler ticks
+                    let clip_view = ui.clip_rect();
+                    let min_x = clip_view.left() - 80.0;
+                    let max_x = clip_view.right() + 80.0;
+
+                    // Adaptive Ruler ticks for multi-hour videos + viewport culling
                     let px_per_sec = rect.width() / duration as f32;
-                    let step_s = if px_per_sec < 8.0 { 15 } else if px_per_sec < 20.0 { 5 } else if px_per_sec < 50.0 { 2 } else { 1 };
+                    let intervals = [1_u32, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600];
+                    let step_s = intervals
+                        .iter()
+                        .copied()
+                        .find(|&s| (s as f32) * px_per_sec >= 70.0)
+                        .unwrap_or(3600);
                     let mut t = 0_u32;
                     while (t as f64) <= duration {
                         let x = time_to_x(t as f64);
-                        p.line_segment([Pos2::new(x, rect.min.y + 12.0), Pos2::new(x, rect.min.y + 20.0)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 45)));
-                        if x < rect.max.x - 28.0 {
-                            p.text(
-                                Pos2::new(x + 3.0, rect.min.y + 3.0),
-                                egui::Align2::LEFT_TOP,
-                                format!("{}:{:02}", t / 60, t % 60),
-                                egui::FontId::monospace(10.0),
-                                Color32::from_rgb(142, 142, 147),
+                        if x >= min_x && x <= max_x {
+                            p.line_segment(
+                                [Pos2::new(x, rect.min.y + 12.0), Pos2::new(x, rect.min.y + 20.0)],
+                                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 45)),
                             );
+                            if x < rect.max.x - 28.0 {
+                                let label = if t >= 3600 {
+                                    format!("{}:{:02}:{:02}", t / 3600, (t % 3600) / 60, t % 60)
+                                } else {
+                                    format!("{}:{:02}", t / 60, t % 60)
+                                };
+                                p.text(
+                                    Pos2::new(x + 3.0, rect.min.y + 3.0),
+                                    egui::Align2::LEFT_TOP,
+                                    label,
+                                    egui::FontId::monospace(10.0),
+                                    Color32::from_rgb(142, 142, 147),
+                                );
+                            }
                         }
                         t += step_s;
                     }
 
-                    // Beats
+                    // Beats (culled to visible viewport)
                     let active_start = active_clip_idx.and_then(|i| clips.get(i)).map(|c| c.start).unwrap_or(0.0);
                     for &b in beats {
                         let bt = active_start + b;
                         if bt <= duration {
                             let bx = time_to_x(bt);
-                            p.line_segment(
-                                [Pos2::new(bx, rect.min.y + 18.0), Pos2::new(bx, rect.min.y + 88.0)],
-                                Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 48)),
-                            );
+                            if bx >= min_x && bx <= max_x {
+                                p.line_segment(
+                                    [Pos2::new(bx, rect.min.y + 18.0), Pos2::new(bx, rect.min.y + 88.0)],
+                                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 48)),
+                                );
+                            }
                         }
                     }
 
@@ -129,13 +151,13 @@ impl TimelineWidget {
                             let ax2 = time_to_x(ac.end).max(ax1 + 6.0);
                             let clip_rect = Rect::from_min_max(Pos2::new(ax1, rect.min.y + 27.0), Pos2::new(ax2, rect.min.y + 49.0));
                             p.rect_filled(clip_rect, 3.0, Color32::from_rgba_unmultiplied(255, 255, 255, 40));
-                            p.rect_stroke(clip_rect, 3.0, Stroke::new(1.4, Color32::from_rgb(245, 245, 247)));
+                            p.rect_stroke(clip_rect, 3.0, Stroke::new(1.4_f32, Color32::from_rgb(245, 245, 247)));
                             p.rect_filled(Rect::from_min_max(Pos2::new(ax1 - 3.0, rect.min.y + 25.0), Pos2::new(ax1 + 3.0, rect.min.y + 51.0)), 2.0, Color32::from_rgb(245, 245, 247));
                             p.rect_filled(Rect::from_min_max(Pos2::new(ax2 - 3.0, rect.min.y + 25.0), Pos2::new(ax2 + 3.0, rect.min.y + 51.0)), 2.0, Color32::from_rgb(245, 245, 247));
                         }
                     }
 
-                    // Audio Waveform
+                    // Audio Waveform (culled to visible viewport)
                     if !peaks.is_empty() {
                         let n = peaks.len();
                         let bar_w = (rect.width() / n as f32).max(1.0);
@@ -143,6 +165,9 @@ impl TimelineWidget {
                         let active_bounds = active_clip_idx.and_then(|i| clips.get(i)).map(|c| (c.start, c.end));
                         for (i, &pk) in peaks.iter().enumerate() {
                             let x = rect.left() + (i as f32 / n as f32) * rect.width();
+                            if x < min_x || x > max_x {
+                                continue;
+                            }
                             let bh = (pk * 15.0).max(1.5);
                             let bt = (i as f64 / n as f64) * duration;
                             let in_act = active_bounds.map(|(s, e)| bt >= s && bt <= e).unwrap_or(false);
@@ -162,14 +187,16 @@ impl TimelineWidget {
                     // SFX Markers
                     for m in sfx_markers {
                         let mx = time_to_x(m.time);
-                        let r = Rect::from_center_size(Pos2::new(mx, rect.min.y + 102.0), Vec2::new(42.0, 16.0));
-                        p.rect_filled(r, 4.0, Color32::from_rgb(56, 56, 60));
-                        p.text(r.center(), egui::Align2::CENTER_CENTER, m.name.to_uppercase(), egui::FontId::proportional(8.5), Color32::from_rgb(245, 245, 247));
+                        if mx >= min_x && mx <= max_x {
+                            let r = Rect::from_center_size(Pos2::new(mx, rect.min.y + 102.0), Vec2::new(42.0, 16.0));
+                            p.rect_filled(r, 4.0, Color32::from_rgb(56, 56, 60));
+                            p.text(r.center(), egui::Align2::CENTER_CENTER, m.name.to_uppercase(), egui::FontId::proportional(8.5), Color32::from_rgb(245, 245, 247));
+                        }
                     }
 
                     // Playhead
                     let px = time_to_x(*current_time);
-                    p.line_segment([Pos2::new(px, rect.min.y), Pos2::new(px, rect.max.y)], Stroke::new(2.0, Color32::WHITE));
+                    p.line_segment([Pos2::new(px, rect.min.y), Pos2::new(px, rect.max.y)], Stroke::new(2.0_f32, Color32::WHITE));
                     p.add(egui::Shape::convex_polygon(
                         vec![Pos2::new(px - 6.0, rect.min.y), Pos2::new(px + 6.0, rect.min.y), Pos2::new(px, rect.min.y + 9.0)],
                         Color32::from_rgb(255, 69, 58),
@@ -218,6 +245,7 @@ impl TimelineWidget {
                                 DragKind::Playhead => {
                                     *current_time = t_new;
                                     seeked = true;
+                                    is_fast_scrub = true;
                                 }
                                 DragKind::InHandle => {
                                     if let Some(aidx) = active_clip_idx {
@@ -239,14 +267,18 @@ impl TimelineWidget {
                             }
                         }
                     } else if resp.drag_stopped() {
+                        if self.drag_kind == DragKind::Playhead {
+                            seeked = true;
+                            is_fast_scrub = false;
+                        }
                         self.drag_kind = DragKind::None;
                     }
                 }
 
                 // Border
-                p.rect_stroke(rect, 8.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 24)));
+                p.rect_stroke(rect, 8.0, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 24)));
             });
 
-        (seeked, bounds_changed)
+        (seeked, is_fast_scrub, bounds_changed)
     }
 }
