@@ -37,10 +37,10 @@ use crate::storage::{
 };
 use crate::theme::{
     accent_cta_button, apply_pro_theme, collapsible_card, format_timecode, ghost_button,
-    ghost_toggle, grid_selector, install_pro_fonts, pro_slider_f32, pro_slider_i32,
-    pro_slider_u32, section_card, segmented_control, ACCENT, BG_ACTIVE_TILE, BG_CARD,
-    BG_GHOST_HOVER, BG_INPUT, BG_PANEL, BG_STAGE, BORDER_DIVIDER, BORDER_SUBTLE, RADIUS_CARD,
-    RADIUS_CTRL, STATUS_AMBER, STATUS_GREEN, STATUS_RED, TEXT_MUTED, TEXT_PRIMARY,
+    ghost_button_tinted, ghost_toggle, grid_selector, install_pro_fonts, pro_slider_f32,
+    pro_slider_i32, pro_slider_u32, secondary_button, section_card, segmented_control, ACCENT,
+    BG_ACTIVE_TILE, BG_CARD, BG_INPUT, BG_PANEL, BG_STAGE, BORDER_DIVIDER, BORDER_SUBTLE,
+    RADIUS_CARD, RADIUS_CTRL, STATUS_AMBER, STATUS_GREEN, STATUS_RED, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
 use crate::timeline::TimelineWidget;
@@ -858,11 +858,7 @@ impl eframe::App for ShortCutApp {
                         } else {
                             STATUS_AMBER
                         };
-                        let lic_btn = egui::Button::new(RichText::new(lic_lbl).size(11.5).color(lic_col))
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE)
-                            .rounding(Rounding::same(RADIUS_CTRL));
-                        if ui.add(lic_btn).clicked() {
+                        if ghost_button_tinted(ui, lic_lbl, lic_col).clicked() {
                             self.show_license = !self.show_license;
                         }
 
@@ -875,11 +871,7 @@ impl eframe::App for ShortCutApp {
                             .unwrap_or(false);
                         let upd_text = if has_update { "• Обновления" } else { "Обновления" };
                         let upd_col = if has_update { ACCENT } else { TEXT_SECONDARY };
-                        let upd_btn = egui::Button::new(RichText::new(upd_text).size(12.0).color(upd_col))
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE)
-                            .rounding(Rounding::same(RADIUS_CTRL));
-                        if ui.add(upd_btn).clicked() {
+                        if ghost_button_tinted(ui, upd_text, upd_col).clicked() {
                             self.show_updater = !self.show_updater;
                             if self.show_updater {
                                 check_for_updates_async(Arc::clone(&self.update_state), ctx.clone());
@@ -1898,9 +1890,18 @@ impl ShortCutApp {
                 Vec2::new(ui.available_width().min(540.0), 260.0),
                 egui::Sense::click(),
             );
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             let p = ui.painter_at(rect);
-            p.rect_filled(rect, Rounding::same(10.0), BG_PANEL);
-            p.rect_stroke(rect, Rounding::same(10.0), Stroke::new(1.0_f32, BORDER_SUBTLE));
+            p.rect_filled(
+                rect,
+                Rounding::same(10.0),
+                if resp.hovered() { BG_CARD } else { BG_PANEL },
+            );
+            p.rect_stroke(
+                rect,
+                Rounding::same(10.0),
+                Stroke::new(1.0_f32, if resp.hovered() { ACCENT } else { BORDER_SUBTLE }),
+            );
             p.text(
                 egui::Pos2::new(rect.center().x, rect.center().y - 20.0),
                 egui::Align2::CENTER_CENTER,
@@ -1933,6 +1934,7 @@ impl ShortCutApp {
         let cols = if ui.available_width() > 960.0 { 3 } else { 2 };
         let gap = 12.0_f32;
         let card_w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).clamp(240.0, 420.0);
+        let inner_w = (card_w - 20.0).max(200.0);
 
         egui::ScrollArea::vertical().id_salt("home_projects_scroll").show(ui, |ui| {
             for row in filtered.chunks(cols) {
@@ -1958,67 +1960,102 @@ impl ShortCutApp {
                             .rounding(Rounding::same(RADIUS_CARD))
                             .inner_margin(egui::Margin::same(10.0))
                             .show(ui, |ui| {
-                                ui.set_width(card_w - 22.0);
-                                let thumb_h = ((card_w - 22.0) * 9.0 / 16.0).clamp(110.0, 175.0);
-                                let (trect, tresp) = ui.allocate_exact_size(
-                                    Vec2::new(card_w - 22.0, thumb_h),
-                                    egui::Sense::click(),
-                                );
-                                let tp = ui.painter_at(trect);
-                                if let Some(tex) = self.project_thumbs.get(&proj.id) {
-                                    tp.image(tex.id(), trect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), Color32::WHITE);
-                                } else {
-                                    tp.rect_filled(trect, Rounding::same(6.0), BG_INPUT);
-                                    tp.text(trect.center(), egui::Align2::CENTER_CENTER, "VIDEO", egui::FontId::monospace(14.0), TEXT_MUTED);
-                                }
-                                if tresp.hovered() {
-                                    tp.rect_stroke(trect, Rounding::same(6.0), Stroke::new(1.5_f32, ACCENT));
-                                }
-                                if tresp.clicked() {
-                                    open_id = Some(proj.id.clone());
-                                }
-
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&proj.name).strong().size(13.0).color(TEXT_PRIMARY));
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ghost_button(ui, "✕").clicked() {
-                                            del_id = Some(proj.id.clone());
-                                        }
-                                    });
-                                });
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{}  •  {}  •  {} сцен  •  {}",
-                                        proj.aspect_label,
-                                        format_timecode(proj.duration),
-                                        proj.clips_count,
-                                        format_relative_age(proj.updated_at)
-                                    ))
-                                    .size(11.5)
-                                    .color(TEXT_MUTED),
-                                );
-                                ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                    if proj.video_exists {
-                                        ui.label(RichText::new("● Файл на месте").size(11.0).color(STATUS_GREEN));
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            let b = egui::Button::new(RichText::new("Открыть").size(11.5).color(TEXT_PRIMARY))
-                                                .fill(BG_GHOST_HOVER)
-                                                .stroke(Stroke::NONE)
-                                                .rounding(Rounding::same(RADIUS_CTRL));
-                                            if ui.add(b).clicked() {
-                                                open_id = Some(proj.id.clone());
-                                            }
-                                        });
+                                ui.vertical(|ui| {
+                                    ui.set_width(inner_w);
+                                    let thumb_h = (inner_w * 9.0 / 16.0).clamp(110.0, 175.0);
+                                    let (trect, tresp) = ui.allocate_exact_size(
+                                        Vec2::new(inner_w, thumb_h),
+                                        egui::Sense::click(),
+                                    );
+                                    let tresp = tresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    let tp = ui.painter_at(trect);
+                                    if let Some(tex) = self.project_thumbs.get(&proj.id) {
+                                        tp.image(tex.id(), trect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), Color32::WHITE);
                                     } else {
-                                        ui.label(RichText::new("⚠ Видео перемещено").size(11.0).color(STATUS_AMBER));
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if ui.small_button("Указать файл").clicked() {
-                                                relink_id = Some(proj.id.clone());
-                                            }
-                                        });
+                                        tp.rect_filled(trect, Rounding::same(6.0), BG_INPUT);
+                                        tp.text(trect.center(), egui::Align2::CENTER_CENTER, "VIDEO", egui::FontId::monospace(14.0), TEXT_MUTED);
                                     }
+                                    if tresp.hovered() {
+                                        tp.rect_stroke(trect, Rounding::same(6.0), Stroke::new(1.5_f32, ACCENT));
+                                    }
+                                    if tresp.clicked() {
+                                        open_id = Some(proj.id.clone());
+                                    }
+
+                                    ui.add_space(8.0);
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(inner_w, 26.0),
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ghost_button(ui, "✕").on_hover_text("Удалить из списка").clicked() {
+                                                del_id = Some(proj.id.clone());
+                                            }
+                                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&proj.name)
+                                                            .strong()
+                                                            .size(13.0)
+                                                            .color(TEXT_PRIMARY),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            });
+                                        },
+                                    );
+
+                                    ui.add_space(2.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "{}  •  {}  •  {} сцен  •  {}",
+                                                proj.aspect_label,
+                                                format_timecode(proj.duration),
+                                                proj.clips_count,
+                                                format_relative_age(proj.updated_at)
+                                            ))
+                                            .size(11.5)
+                                            .color(TEXT_MUTED),
+                                        )
+                                        .truncate(),
+                                    );
+
+                                    ui.add_space(8.0);
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(inner_w, 28.0),
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if proj.video_exists {
+                                                if secondary_button(ui, "Открыть").clicked() {
+                                                    open_id = Some(proj.id.clone());
+                                                }
+                                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new("● Файл на месте")
+                                                                .size(11.5)
+                                                                .color(STATUS_GREEN),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                });
+                                            } else {
+                                                if secondary_button(ui, "Указать файл").clicked() {
+                                                    relink_id = Some(proj.id.clone());
+                                                }
+                                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new("⚠ Видео перемещено")
+                                                                .size(11.5)
+                                                                .color(STATUS_AMBER),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                });
+                                            }
+                                        },
+                                    );
                                 });
                             });
                     }

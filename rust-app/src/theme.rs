@@ -150,59 +150,188 @@ pub fn format_timecode(seconds: f64) -> String {
     format!("{h:02}:{m:02}:{s:02}.{cs:02}")
 }
 
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let lerp = |x: u8, y: u8| -> u8 {
+        (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgba_unmultiplied(
+        lerp(a.r(), b.r()),
+        lerp(a.g(), b.g()),
+        lerp(a.b(), b.b()),
+        lerp(a.a(), b.a()),
+    )
+}
+
+pub fn ghost_button_tinted(ui: &mut egui::Ui, text: &str, base_color: Color32) -> Response {
+    let font = FontId::new(12.0, FontFamily::Proportional);
+    let galley = ui.fonts(|f| f.layout_no_wrap(text.to_owned(), font.clone(), base_color));
+    let pad_x = 11.0_f32;
+    let w = (galley.size().x + pad_x * 2.0).max(28.0);
+    let h = 28.0_f32;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let hover_t = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
+    let pressed = resp.is_pointer_button_down_on();
+    let p = ui.painter_at(rect);
+
+    if pressed {
+        p.rect_filled(rect, Rounding::same(RADIUS_CTRL), BG_ACTIVE_TILE);
+        p.rect_stroke(
+            rect,
+            Rounding::same(RADIUS_CTRL),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 44)),
+        );
+    } else if hover_t > 0.01 {
+        p.rect_filled(
+            rect,
+            Rounding::same(RADIUS_CTRL),
+            Color32::from_rgba_unmultiplied(46, 46, 58, (235.0 * hover_t) as u8),
+        );
+        p.rect_stroke(
+            rect,
+            Rounding::same(RADIUS_CTRL),
+            Stroke::new(
+                1.0_f32,
+                Color32::from_rgba_unmultiplied(255, 255, 255, (40.0 * hover_t) as u8),
+            ),
+        );
+    }
+
+    let txt_col = if pressed {
+        Color32::WHITE
+    } else if base_color == TEXT_SECONDARY {
+        lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hover_t)
+    } else {
+        lerp_color(base_color, Color32::WHITE, 0.25 * hover_t)
+    };
+    p.text(rect.center(), Align2::CENTER_CENTER, text, font, txt_col);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 pub fn ghost_button(ui: &mut egui::Ui, text: &str) -> Response {
-    let btn = egui::Button::new(RichText::new(text).size(12.0).color(TEXT_SECONDARY))
-        .fill(Color32::TRANSPARENT)
-        .stroke(Stroke::NONE)
-        .rounding(Rounding::same(RADIUS_CTRL))
-        .min_size(Vec2::new(28.0, 28.0));
-    ui.scope(|ui| {
-        ui.visuals_mut().widgets.hovered.bg_fill = BG_GHOST_HOVER;
-        ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
-        ui.visuals_mut().widgets.active.bg_fill = BG_ACTIVE_TILE;
-        ui.visuals_mut().widgets.active.bg_stroke = Stroke::NONE;
-        ui.add(btn)
-    })
-    .inner
+    ghost_button_tinted(ui, text, TEXT_SECONDARY)
+}
+
+pub fn secondary_button(ui: &mut egui::Ui, text: &str) -> Response {
+    let font = FontId::new(12.0, FontFamily::Proportional);
+    let galley = ui.fonts(|f| f.layout_no_wrap(text.to_owned(), font.clone(), TEXT_PRIMARY));
+    let pad_x = 12.0_f32;
+    let w = (galley.size().x + pad_x * 2.0).max(56.0);
+    let h = 28.0_f32;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let hover_t = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
+    let pressed = resp.is_pointer_button_down_on();
+    let p = ui.painter_at(rect);
+
+    let (fill, stroke, txt_col) = if pressed {
+        (
+            Color32::from_rgb(56, 56, 68),
+            Stroke::new(1.0_f32, ACCENT),
+            Color32::WHITE,
+        )
+    } else {
+        (
+            lerp_color(BG_GHOST_HOVER, BG_ACTIVE_TILE, hover_t),
+            Stroke::new(
+                1.0_f32,
+                Color32::from_rgba_unmultiplied(255, 255, 255, (52.0 * hover_t).max(16.0) as u8),
+            ),
+            lerp_color(TEXT_PRIMARY, Color32::WHITE, hover_t),
+        )
+    };
+    p.rect_filled(rect, Rounding::same(RADIUS_CTRL), fill);
+    p.rect_stroke(rect, Rounding::same(RADIUS_CTRL), stroke);
+    p.text(rect.center(), Align2::CENTER_CENTER, text, font, txt_col);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 pub fn ghost_toggle(ui: &mut egui::Ui, active: bool, text: &str) -> Response {
-    let (fill, col, stroke) = if active {
-        (BG_ACTIVE_TILE, TEXT_PRIMARY, Stroke::new(1.0_f32, ACCENT))
+    let font = FontId::new(12.0, FontFamily::Proportional);
+    let galley = ui.fonts(|f| f.layout_no_wrap(text.to_owned(), font.clone(), TEXT_PRIMARY));
+    let pad_x = 10.0_f32;
+    let w = (galley.size().x + pad_x * 2.0).max(28.0);
+    let h = 26.0_f32;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let hover_t = ui.ctx().animate_bool_responsive(resp.id, resp.hovered());
+    let pressed = resp.is_pointer_button_down_on();
+    let p = ui.painter_at(rect);
+
+    let (fill, stroke, txt_col) = if active {
+        let base_fill = if pressed { Color32::from_rgb(56, 56, 68) } else { BG_ACTIVE_TILE };
+        (
+            lerp_color(base_fill, Color32::from_rgb(54, 54, 66), hover_t),
+            Stroke::new(1.0_f32, ACCENT),
+            TEXT_PRIMARY,
+        )
+    } else if pressed {
+        (
+            BG_ACTIVE_TILE,
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 44)),
+            Color32::WHITE,
+        )
     } else {
-        (Color32::TRANSPARENT, TEXT_SECONDARY, Stroke::NONE)
+        (
+            Color32::from_rgba_unmultiplied(46, 46, 58, (220.0 * hover_t) as u8),
+            Stroke::new(
+                1.0_f32,
+                Color32::from_rgba_unmultiplied(255, 255, 255, (38.0 * hover_t) as u8),
+            ),
+            lerp_color(TEXT_SECONDARY, TEXT_PRIMARY, hover_t),
+        )
     };
-    let btn = egui::Button::new(RichText::new(text).size(12.0).color(col))
-        .fill(fill)
-        .stroke(stroke)
-        .rounding(Rounding::same(RADIUS_CTRL))
-        .min_size(Vec2::new(28.0, 26.0));
-    ui.scope(|ui| {
-        ui.visuals_mut().widgets.hovered.bg_fill = if active { BG_ACTIVE_TILE } else { BG_GHOST_HOVER };
-        ui.visuals_mut().widgets.hovered.bg_stroke = stroke;
-        ui.add(btn)
-    })
-    .inner
+    if fill.a() > 0 {
+        p.rect_filled(rect, Rounding::same(RADIUS_CTRL), fill);
+    }
+    if stroke.width > 0.0 && stroke.color.a() > 0 {
+        p.rect_stroke(rect, Rounding::same(RADIUS_CTRL), stroke);
+    }
+    p.text(rect.center(), Align2::CENTER_CENTER, text, font, txt_col);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 pub fn accent_cta_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> Response {
-    let fill = if enabled { ACCENT } else { BG_ACTIVE_TILE };
-    let text_col = if enabled { Color32::WHITE } else { TEXT_MUTED };
-    let btn = egui::Button::new(RichText::new(text).strong().size(12.5).color(text_col))
-        .fill(fill)
-        .stroke(Stroke::NONE)
-        .rounding(Rounding::same(7.0))
-        .min_size(Vec2::new(108.0, 31.0));
-    ui.scope(|ui| {
-        ui.visuals_mut().widgets.hovered.bg_fill = if enabled {
-            Color32::from_rgb(28, 146, 255)
-        } else {
-            BG_ACTIVE_TILE
-        };
-        ui.visuals_mut().widgets.active.bg_fill = Color32::from_rgb(0, 112, 224);
-        ui.add_enabled(enabled, btn)
-    })
-    .inner
+    let font = FontId::new(12.5, FontFamily::Proportional);
+    let galley = ui.fonts(|f| f.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE));
+    let w = (galley.size().x + 28.0).max(108.0);
+    let h = 31.0_f32;
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
+    let hover_t = if enabled {
+        ui.ctx().animate_bool_responsive(resp.id, resp.hovered())
+    } else {
+        0.0
+    };
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let p = ui.painter_at(rect);
+
+    let (fill, stroke, text_col) = if !enabled {
+        (BG_ACTIVE_TILE, Stroke::NONE, TEXT_MUTED)
+    } else if pressed {
+        (
+            Color32::from_rgb(0, 110, 224),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 64)),
+            Color32::WHITE,
+        )
+    } else {
+        (
+            lerp_color(ACCENT, Color32::from_rgb(36, 152, 255), hover_t),
+            Stroke::new(
+                1.0_f32,
+                Color32::from_rgba_unmultiplied(255, 255, 255, (52.0 * hover_t) as u8),
+            ),
+            Color32::WHITE,
+        )
+    };
+    p.rect_filled(rect, Rounding::same(7.0), fill);
+    if stroke.width > 0.0 && stroke.color.a() > 0 {
+        p.rect_stroke(rect, Rounding::same(7.0), stroke);
+    }
+    p.text(rect.center(), Align2::CENTER_CENTER, text, font, text_col);
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }
 
 pub fn section_card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
@@ -248,6 +377,7 @@ pub fn collapsible_card(
                 Vec2::new(ui.available_width(), 20.0),
                 Sense::click(),
             );
+            let hdr_resp = hdr_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             if hdr_resp.clicked() {
                 open = !open;
                 ui.ctx().data_mut(|d| d.insert_temp(mem_id, open));
@@ -295,7 +425,7 @@ pub fn segmented_control<T: Copy + PartialEq>(
             Vec2::new(item_w, h - pad * 2.0),
         );
         let id = ui.make_persistent_id(("seg", outer.min.x as i32, outer.min.y as i32, idx));
-        let resp = ui.interact(cell, id, Sense::click());
+        let resp = ui.interact(cell, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let active = *current == *val;
 
         if active {
@@ -342,6 +472,7 @@ pub fn grid_selector<T: Clone + PartialEq>(
             for (col_idx, (val, label)) in chunk.iter().enumerate() {
                 let (rect, resp) =
                     ui.allocate_exact_size(Vec2::new(tile_w, tile_h), Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 let active = *current == *val;
                 let fill = if active {
                     BG_ACTIVE_TILE
