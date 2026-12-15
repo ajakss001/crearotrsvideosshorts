@@ -591,7 +591,7 @@ pub struct ClipItem {
     pub selected: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectMeta {
     pub path: String,
     pub filename: String,

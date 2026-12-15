@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -21,6 +21,10 @@ use crate::models::{
     TrailerSettings, TrailerTransition, UserPreset,
 };
 use crate::player::NativePlayer;
+use crate::recovery::{
+    self, format_relative_age, load_snapshot, reason_badge, recovery_dir, unix_now,
+    update_panic_mirror, BackupEntry, ProjectSnapshot,
+};
 use crate::renderer::{spawn_render_job, RenderConfig, RenderControl, RenderJobState};
 use crate::timeline::TimelineWidget;
 
@@ -73,6 +77,16 @@ pub struct ShortCutApp {
     hook_analyzing: bool,
     render_state: Arc<Mutex<RenderJobState>>,
     render_ctrl: Option<RenderControl>,
+
+    autosave_enabled: bool,
+    autosave_interval_sec: u64,
+    last_autosave_at: Instant,
+    last_rolling_backup_at: Instant,
+    last_saved_unix: Option<u64>,
+    autosave_in_flight: Arc<AtomicBool>,
+    show_backups: bool,
+    backup_list: Vec<BackupEntry>,
+    crash_recovered_banner: Option<String>,
 }
 
 impl ShortCutApp {
@@ -81,10 +95,14 @@ impl ShortCutApp {
         apply_apple_dark_theme(&cc.egui_ctx);
         cleanup_temp_work_dirs();
 
+        let rec = recovery::check_crash_recovery();
+        recovery::mark_session_started();
+
         let ffmpeg_ok = find_ffmpeg().is_ok();
         let nvenc_ok = if ffmpeg_ok { nvenc_available() } else { false };
+        let now = Instant::now();
 
-        Self {
+        let mut app = Self {
             project: None,
             analyze_preset: AnalyzePreset::Talking,
             clips: Vec::new(),
@@ -120,6 +138,150 @@ impl ShortCutApp {
             hook_analyzing: false,
             render_state: Arc::new(Mutex::new(RenderJobState::default())),
             render_ctrl: None,
+            autosave_enabled: true,
+            autosave_interval_sec: 15,
+            last_autosave_at: now,
+            last_rolling_backup_at: now,
+            last_saved_unix: None,
+            autosave_in_flight: Arc::new(AtomicBool::new(false)),
+            show_backups: false,
+            backup_list: Vec::new(),
+            crash_recovered_banner: None,
+        };
+
+        if rec.crashed {
+            if let Some(snap) = rec.snapshot {
+                let fname = snap.project.filename.clone();
+                let n_clips = snap.clips.len();
+                match app.restore_snapshot(snap, &cc.egui_ctx) {
+                    Ok(()) => {
+                        app.crash_recovered_banner = Some(format!(
+                            "Аварийное восстановление: проект «{fname}» ({n_clips} сцен) автоматически открыт после вылета"
+                        ));
+                        app.show_toast(format!("Проект «{fname}» восстановлен после вылета"), false);
+                    }
+                    Err(err) => {
+                        app.crash_recovered_banner =
+                            Some(format!("После вылета найден бэкап, но {err}"));
+                    }
+                }
+            }
+        }
+        app.backup_list = recovery::list_backups();
+        app
+    }
+
+    fn build_snapshot(&self, reason: &str) -> Option<ProjectSnapshot> {
+        let project = self.project.as_ref()?.clone();
+        Some(ProjectSnapshot {
+            version: 1,
+            saved_at_unix: unix_now(),
+            reason: reason.to_string(),
+            project,
+            analyze_preset: self.analyze_preset.clone(),
+            clips: self.clips.clone(),
+            active_clip_idx: self.active_clip_idx,
+            current_time: self.player.current_time,
+            crop: self.crop.clone(),
+            effects: self.effects.clone(),
+            audio: self.audio.clone(),
+            silence: self.silence.clone(),
+            trailer: self.trailer.clone(),
+            subtitles: self.subtitles.clone(),
+            words: self.words.clone(),
+            waveform_peaks: self.waveform_peaks.clone(),
+            music_beats: self.music_beats.clone(),
+            loop_clip: self.loop_clip,
+            show_safe_zone: self.show_safe_zone,
+        })
+    }
+
+    fn restore_snapshot(&mut self, snap: ProjectSnapshot, ctx: &egui::Context) -> Result<(), String> {
+        if !Path::new(&snap.project.path).is_file() {
+            return Err(format!("исходный файл не найден: {}", snap.project.path));
+        }
+        self.player.stop();
+        self.analyze_cancel.store(true, Ordering::SeqCst);
+        self.analyzing = false;
+
+        let saved_ts = snap.saved_at_unix;
+        let mirror_snap = snap.clone();
+
+        self.project = Some(snap.project.clone());
+        self.analyze_preset = snap.analyze_preset;
+        self.clips = snap.clips;
+        self.active_clip_idx = snap.active_clip_idx.filter(|&i| i < self.clips.len()).or_else(|| {
+            if self.clips.is_empty() { None } else { Some(0) }
+        });
+        self.crop = snap.crop;
+        self.effects = snap.effects;
+        self.audio = snap.audio;
+        self.silence = snap.silence;
+        self.trailer = snap.trailer;
+        self.subtitles = snap.subtitles;
+        self.words = snap.words;
+        self.waveform_peaks = snap.waveform_peaks;
+        self.music_beats = snap.music_beats;
+        self.loop_clip = snap.loop_clip;
+        self.show_safe_zone = snap.show_safe_zone;
+        self.hook_report = None;
+        self.last_saved_unix = Some(saved_ts);
+        self.last_autosave_at = Instant::now();
+
+        self.player.seek_single_frame(&snap.project, snap.current_time, ctx);
+        update_panic_mirror(Some(mirror_snap));
+
+        if self.waveform_peaks.is_empty() || self.clips.is_empty() {
+            self.run_analysis(ctx);
+        }
+        Ok(())
+    }
+
+    fn trigger_autosave(&mut self, reason: &str, also_rolling: bool) {
+        let Some(snap) = self.build_snapshot(reason) else {
+            return;
+        };
+        self.last_autosave_at = Instant::now();
+        self.last_saved_unix = Some(snap.saved_at_unix);
+        update_panic_mirror(Some(snap.clone()));
+
+        if self
+            .autosave_in_flight
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let flag = Arc::clone(&self.autosave_in_flight);
+        std::thread::spawn(move || {
+            let _ = recovery::write_autosave(&snap);
+            if also_rolling {
+                let mut rsnap = snap;
+                if rsnap.reason == "autosave" {
+                    rsnap.reason = "rolling".to_string();
+                }
+                let _ = recovery::write_rolling_backup(&rsnap);
+            }
+            flag.store(false, Ordering::SeqCst);
+        });
+    }
+
+    fn save_manual_backup(&mut self) {
+        let Some(snap) = self.build_snapshot("manual") else {
+            self.show_toast("Откройте видео, чтобы сохранить бэкап.", true);
+            return;
+        };
+        update_panic_mirror(Some(snap.clone()));
+        let r1 = recovery::write_autosave(&snap);
+        let r2 = recovery::write_rolling_backup(&snap);
+        self.last_autosave_at = Instant::now();
+        self.last_rolling_backup_at = Instant::now();
+        self.last_saved_unix = Some(snap.saved_at_unix);
+        self.backup_list = recovery::list_backups();
+        if r1.is_ok() && r2.is_ok() {
+            self.show_toast("Бэкап проекта сохранён", false);
+        } else {
+            self.show_toast("Не удалось записать бэкап проекта", true);
         }
     }
 
@@ -139,6 +301,7 @@ impl ShortCutApp {
                 self.hook_report = None;
                 self.player.seek_single_frame(&meta, 0.0, ctx);
                 self.run_analysis(ctx);
+                self.trigger_autosave("autosave", false);
                 self.show_toast(format!("Открыто: {}", meta.filename), false);
             }
             Err(err) => {
@@ -251,6 +414,7 @@ impl ShortCutApp {
         };
         self.clips.insert(idx + 1, right);
         self.select_clip(idx + 1, ctx);
+        self.trigger_autosave("autosave", false);
         self.show_toast(format!("Разрезано на {:.1}с", t), false);
     }
 
@@ -290,6 +454,7 @@ impl ShortCutApp {
         };
         let ctrl = RenderControl::new(Some(ctx.clone()));
         self.render_ctrl = Some(ctrl.clone());
+        self.trigger_autosave("autosave", true);
         spawn_render_job(cfg, Arc::clone(&self.render_state), ctrl);
     }
 
@@ -305,6 +470,9 @@ impl ShortCutApp {
             {
                 self.open_video_path(path, ctx);
             }
+        }
+        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::S)) {
+            self.save_manual_backup();
         }
         if ctx.input(|i| i.key_pressed(Key::B)) {
             self.bypass = !self.bypass;
@@ -359,6 +527,11 @@ impl eframe::App for ShortCutApp {
             c.cancel();
         }
         self.player.stop();
+        if let Some(snap) = self.build_snapshot("exit") {
+            let _ = recovery::write_autosave(&snap);
+        }
+        update_panic_mirror(None);
+        recovery::mark_session_clean_exit();
         cleanup_temp_work_dirs();
     }
 
@@ -373,7 +546,20 @@ impl eframe::App for ShortCutApp {
                 if !self.clips.is_empty() {
                     self.select_clip(0, ctx);
                 }
+                self.trigger_autosave("autosave", false);
             }
+        }
+
+        // Periodic autosave + rolling backup
+        if self.autosave_enabled
+            && self.project.is_some()
+            && self.last_autosave_at.elapsed() >= Duration::from_secs(self.autosave_interval_sec)
+        {
+            let do_rolling = self.last_rolling_backup_at.elapsed() >= Duration::from_secs(120);
+            if do_rolling {
+                self.last_rolling_backup_at = Instant::now();
+            }
+            self.trigger_autosave("autosave", do_rolling);
         }
         if let Some((music_path, beats)) = self.beats_pending.lock().ok().and_then(|mut g| g.take()) {
             let n_beats = beats.len();
@@ -440,6 +626,12 @@ impl eframe::App for ShortCutApp {
                             no_window(&mut cmd);
                             let _ = cmd.arg(od).spawn();
                         }
+                        if ui.button("Бэкапы").clicked() {
+                            self.show_backups = !self.show_backups;
+                            if self.show_backups {
+                                self.backup_list = recovery::list_backups();
+                            }
+                        }
                         if ui.button("Пресеты").clicked() {
                             self.show_presets = !self.show_presets;
                         }
@@ -479,6 +671,14 @@ impl eframe::App for ShortCutApp {
                         ui.label(RichText::new(&st.message).size(12.0).color(Color32::from_rgb(215, 215, 220)));
                     } else {
                         ui.label(RichText::new("100% Офлайн • Файлы открываются с диска без копирования").size(12.0).color(Color32::from_rgb(142, 142, 147)));
+                    }
+                    if let Some(ts) = self.last_saved_unix {
+                        ui.separator();
+                        ui.label(
+                            RichText::new(format!("Автосейв: {}", format_relative_age(ts)))
+                                .size(11.0)
+                                .color(Color32::from_rgb(142, 142, 147)),
+                        );
                     }
                     if !st.outputs.is_empty() {
                         ui.separator();
@@ -527,6 +727,7 @@ impl eframe::App for ShortCutApp {
                                 selected: true,
                             });
                             self.select_clip(self.clips.len() - 1, ctx);
+                            self.trigger_autosave("autosave", false);
                         }
                         if ui.small_button("Все").clicked() {
                             let all_on = !self.clips.is_empty() && self.clips.iter().all(|c| c.selected);
@@ -592,19 +793,26 @@ impl eframe::App for ShortCutApp {
                 if let Some(i) = click_idx {
                     self.select_clip(i, ctx);
                 }
+                let mut mutated_clips = false;
                 if let Some(i) = move_up {
                     self.clips.swap(i, i - 1);
                     if self.active_clip_idx == Some(i) { self.active_clip_idx = Some(i - 1); }
+                    mutated_clips = true;
                 }
                 if let Some(i) = move_dn {
                     if i + 1 < self.clips.len() {
                         self.clips.swap(i, i + 1);
                         if self.active_clip_idx == Some(i) { self.active_clip_idx = Some(i + 1); }
+                        mutated_clips = true;
                     }
                 }
                 if let Some(i) = del_idx {
                     self.clips.remove(i);
                     self.active_clip_idx = if self.clips.is_empty() { None } else { Some(0) };
+                    mutated_clips = true;
+                }
+                if mutated_clips {
+                    self.trigger_autosave("autosave", false);
                 }
             });
 
@@ -646,6 +854,32 @@ impl eframe::App for ShortCutApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(Color32::BLACK).inner_margin(egui::Margin::same(10.0)))
             .show(ctx, |ui| {
+                if let Some(banner_msg) = self.crash_recovered_banner.clone() {
+                    let mut dismiss = false;
+                    egui::Frame::none()
+                        .fill(Color32::from_rgb(38, 30, 16))
+                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(255, 214, 10)))
+                        .rounding(Rounding::same(6.0))
+                        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(banner_msg).size(12.0).color(Color32::from_rgb(255, 230, 128)));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("✕").clicked() {
+                                        dismiss = true;
+                                    }
+                                    if ui.small_button("Бэкапы").clicked() {
+                                        self.backup_list = recovery::list_backups();
+                                        self.show_backups = true;
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(4.0);
+                    if dismiss {
+                        self.crash_recovered_banner = None;
+                    }
+                }
                 ui.horizontal(|ui| {
                     let title = self
                         .active_clip_idx
@@ -822,6 +1056,7 @@ impl eframe::App for ShortCutApp {
                     egui::Grid::new("hk_grid").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
                         for (k, d) in [
                             ("Ctrl + O", "Открыть видеофайл с диска"),
+                            ("Ctrl + S", "Сохранить бэкап проекта вручную"),
                             ("Space", "Пауза / Воспроизведение"),
                             ("← / →", "Покадрово (±1 кадр)"),
                             ("Shift + ← / →", "Перемотка ±1 сек"),
@@ -836,6 +1071,71 @@ impl eframe::App for ShortCutApp {
                         }
                     });
                 });
+        }
+
+        if self.show_backups {
+            let mut open = self.show_backups;
+            let mut save_now = false;
+            let mut restore_path: Option<PathBuf> = None;
+            egui::Window::new("Автосейвы и Бэкапы проекта")
+                .collapsible(false)
+                .default_width(470.0)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.autosave_enabled, "Автосейв каждые 15 сек");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Папка бэкапов").clicked() {
+                                let rd = recovery_dir();
+                                let mut cmd = Command::new("explorer.exe");
+                                no_window(&mut cmd);
+                                let _ = cmd.arg(rd).spawn();
+                            }
+                            if ui.add_enabled(self.project.is_some(), egui::Button::new("Сохранить бэкап (Ctrl+S)")).clicked() {
+                                save_now = true;
+                            }
+                        });
+                    });
+                    ui.separator();
+                    if self.backup_list.is_empty() {
+                        ui.label(RichText::new("Пока нет сохранённых бэкапов. Откройте видео, и автосейв создастся автоматически.").color(Color32::from_rgb(142, 142, 147)));
+                    } else {
+                        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                            for b in &self.backup_list {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(reason_badge(&b.reason)).monospace().size(11.0).color(Color32::from_rgb(255, 214, 10)));
+                                    ui.label(RichText::new(&b.video_name).strong());
+                                    ui.label(RichText::new(format!("{} сцен • {}", b.clips_count, format_relative_age(b.saved_at_unix))).size(11.0).color(Color32::from_rgb(142, 142, 147)));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.small_button("Восстановить").clicked() {
+                                            restore_path = Some(b.path.clone());
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                    }
+                });
+            self.show_backups = open;
+            if save_now {
+                self.save_manual_backup();
+            }
+            if let Some(rp) = restore_path {
+                match load_snapshot(&rp) {
+                    Ok(snap) => {
+                        let nm = snap.project.filename.clone();
+                        match self.restore_snapshot(snap, ctx) {
+                            Ok(()) => {
+                                self.show_backups = false;
+                                self.crash_recovered_banner = None;
+                                self.show_toast(format!("Восстановлен бэкап «{nm}»"), false);
+                            }
+                            Err(e) => self.show_toast(format!("Не удалось восстановить: {e}"), true),
+                        }
+                    }
+                    Err(e) => self.show_toast(e, true),
+                }
+            }
         }
 
         if let Some((ref msg, is_err, _)) = self.toast {

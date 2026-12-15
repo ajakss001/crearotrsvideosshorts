@@ -6,6 +6,7 @@ mod highlights;
 mod models;
 mod player;
 mod renderer;
+mod recovery;
 mod subtitles;
 mod timeline;
 mod ui;
@@ -26,6 +27,7 @@ fn load_window_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    recovery::install_panic_backup_hook();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("ShortCut Studio — AI Video Editor")
         .with_inner_size([1440.0, 900.0])
@@ -322,5 +324,131 @@ mod tests {
         assert_eq!(peaks.len(), 500);
 
         let _ = std::fs::remove_dir_all(&tdir);
+    }
+
+    fn make_dummy_snapshot(saved_at: u64, reason: &str, title: &str) -> crate::recovery::ProjectSnapshot {
+        use crate::models::{
+            AnalyzePreset, AudioSettings, ClipItem, CropSettings, EffectsSettings, ProjectMeta,
+            SilenceSettings, SubtitleStyle, TrailerSettings,
+        };
+        crate::recovery::ProjectSnapshot {
+            version: 1,
+            saved_at_unix: saved_at,
+            reason: reason.to_string(),
+            project: ProjectMeta {
+                path: r"C:\Videos\demo_crash.mp4".to_string(),
+                filename: "demo_crash.mp4".to_string(),
+                duration: 120.0,
+                width: 1920,
+                height: 1080,
+                fps: 60.0,
+                has_audio: true,
+            },
+            analyze_preset: AnalyzePreset::Trailer,
+            clips: vec![ClipItem {
+                id: "clip_1".to_string(),
+                title: title.to_string(),
+                start: 10.5,
+                end: 25.0,
+                score: 94.0,
+                reason: "crash test".to_string(),
+                selected: true,
+            }],
+            active_clip_idx: Some(0),
+            current_time: 14.2,
+            crop: CropSettings::default(),
+            effects: EffectsSettings::default(),
+            audio: AudioSettings::default(),
+            silence: SilenceSettings::default(),
+            trailer: TrailerSettings::default(),
+            subtitles: SubtitleStyle::default(),
+            words: Vec::new(),
+            waveform_peaks: vec![0.1, 0.8, 0.4],
+            music_beats: vec![1.0, 2.0],
+            loop_clip: true,
+            show_safe_zone: true,
+        }
+    }
+
+    #[test]
+    fn test_autosave_crash_detection_and_recovery() {
+        use crate::recovery::{
+            check_crash_recovery_in, list_backups_in, mark_session_clean_exit_in,
+            mark_session_started_in, write_autosave_in,
+        };
+
+        let rdir = std::env::temp_dir().join(format!("shortcut_rec1_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&rdir);
+        let _ = std::fs::create_dir_all(&rdir);
+
+        // Clean startup without lock -> no crash
+        let c0 = check_crash_recovery_in(&rdir);
+        assert!(!c0.crashed);
+        assert!(c0.snapshot.is_none());
+
+        // Simulate dirty session crash after autosave
+        mark_session_started_in(&rdir);
+        let snap = make_dummy_snapshot(1_797_000_100, "autosave", "Перед крашем");
+        write_autosave_in(&rdir, &snap).expect("write_autosave_in failed");
+
+        let c1 = check_crash_recovery_in(&rdir);
+        assert!(c1.crashed, "Should detect dirty session.lock as crash");
+        let rec = c1.snapshot.expect("Should return autosave snapshot");
+        assert_eq!(rec.project.filename, "demo_crash.mp4");
+        assert_eq!(rec.clips.len(), 1);
+        assert_eq!(rec.clips[0].title, "Перед крашем");
+        assert!((rec.current_time - 14.2).abs() < 0.001);
+
+        let entries = list_backups_in(&rdir);
+        assert!(
+            entries.len() >= 2,
+            "Expected autosave + archived crash backup, got {}",
+            entries.len()
+        );
+
+        // Clean exit clears session.lock so next launch is clean
+        mark_session_clean_exit_in(&rdir);
+        let c2 = check_crash_recovery_in(&rdir);
+        assert!(!c2.crashed);
+
+        let _ = std::fs::remove_dir_all(&rdir);
+    }
+
+    #[test]
+    fn test_panic_backup_priority_and_rolling_pruning() {
+        use crate::recovery::{
+            check_crash_recovery_in, mark_session_started_in, write_autosave_in,
+            write_crash_backup_in, write_rolling_backup_in,
+        };
+
+        let rdir = std::env::temp_dir().join(format!("shortcut_rec2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&rdir);
+        let _ = std::fs::create_dir_all(&rdir);
+
+        mark_session_started_in(&rdir);
+        let older_auto = make_dummy_snapshot(1_797_000_100, "autosave", "Старый автосейв");
+        let newer_panic = make_dummy_snapshot(1_797_000_250, "crash_panic", "Экстренный бэкап паники");
+        write_autosave_in(&rdir, &older_auto).expect("write_autosave_in failed");
+        write_crash_backup_in(&rdir, &newer_panic).expect("write_crash_backup_in failed");
+
+        let rec = check_crash_recovery_in(&rdir);
+        assert!(rec.crashed);
+        let recovered = rec.snapshot.expect("Expected recovered panic snapshot");
+        assert_eq!(recovered.reason, "crash_panic");
+        assert_eq!(recovered.clips[0].title, "Экстренный бэкап паники");
+
+        // Write 14 rolling backups and assert backups/ is pruned to 10
+        for i in 0..14_u64 {
+            let s = make_dummy_snapshot(1_797_001_000 + i, "rolling", &format!("Сцена {i}"));
+            write_rolling_backup_in(&rdir, &s, 10).expect("write_rolling_backup_in failed");
+        }
+        let count = std::fs::read_dir(rdir.join("backups"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+            .count();
+        assert_eq!(count, 10, "Backups directory must be pruned to 10 files, got {count}");
+
+        let _ = std::fs::remove_dir_all(&rdir);
     }
 }
