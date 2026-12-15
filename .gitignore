@@ -11,3 +11,4 @@ work/*
 !work/.gitkeep
 output/*
 !output/.gitkeep
+rust-app/target/

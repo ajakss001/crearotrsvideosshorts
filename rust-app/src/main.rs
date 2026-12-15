@@ -1,0 +1,196 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod audio_sfx;
+mod ffmpeg;
+mod highlights;
+mod models;
+mod player;
+mod renderer;
+mod subtitles;
+mod timeline;
+mod ui;
+
+use crate::ffmpeg::app_base_dir;
+use crate::ui::ShortCutApp;
+
+fn load_window_icon() -> Option<egui::IconData> {
+    let icon_path = app_base_dir().join("frontend").join("icon.png");
+    let bytes = std::fs::read(icon_path).ok()?;
+    let img = image::load_from_memory(&bytes).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    Some(egui::IconData {
+        rgba: img.into_raw(),
+        width: w,
+        height: h,
+    })
+}
+
+fn main() -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("ShortCut Studio — AI Video Editor")
+        .with_inner_size([1440.0, 900.0])
+        .with_min_inner_size([1100.0, 720.0]);
+
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "ShortCut Studio",
+        options,
+        Box::new(|cc| Ok(Box::new(ShortCutApp::new(cc)))),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::audio_sfx::ensure_sfx_file;
+    use crate::ffmpeg::{find_ffmpeg, no_window, output_dir, probe_video, work_dir};
+    use crate::models::{
+        AudioSettings, ClipItem, CropSettings, EffectsSettings, SilenceSettings, SubtitleStyle,
+        TextAnimation, TrailerSettings,
+    };
+    use crate::renderer::{render_clip_internal, render_trailer_internal, RenderConfig};
+    use crate::subtitles::generate_banner_ass;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn test_offline_sfx_wav_synthesis() {
+        for name in ["braaam", "sub_drop", "heartbeat", "impact_hit", "whoosh"] {
+            let p = ensure_sfx_file(name).expect("SFX WAV generation failed");
+            let bytes = std::fs::read(&p).expect("Failed to read WAV");
+            assert!(bytes.len() > 1000, "{name} WAV too small: {}", bytes.len());
+            assert_eq!(&bytes[0..4], b"RIFF", "{name} missing RIFF header");
+            assert_eq!(&bytes[8..12], b"WAVE", "{name} missing WAVE header");
+        }
+    }
+
+    #[test]
+    fn test_typewriter_ass_generation() {
+        let mut fx = EffectsSettings::default();
+        fx.banner_text = "Тест Кириллицы AAA".to_string();
+        fx.banner_animation = TextAnimation::Typewriter;
+
+        let tmp = std::env::temp_dir().join("shortcut_test_typewriter.ass");
+        generate_banner_ass(&fx, 4.0, &tmp, 1920, 1080).expect("generate_banner_ass failed");
+
+        let raw = std::fs::read(&tmp).expect("read .ass failed");
+        let _ = std::fs::remove_file(&tmp);
+        assert!(raw.starts_with(&[0xEF, 0xBB, 0xBF]), "Missing UTF-8 BOM");
+        let text = String::from_utf8_lossy(&raw[3..]);
+        assert!(text.contains("PlayResX: 1920"), "Missing PlayResX: 1920");
+        assert!(text.contains("\\alpha&HFF&\\t("), "Missing typewriter ASS tags");
+    }
+
+    #[test]
+    fn test_end_to_end_render_clip_and_trailer() {
+        let ffmpeg = find_ffmpeg().expect("Bundled ffmpeg.exe not found");
+        let tdir = std::env::temp_dir().join(format!("shortcut_e2e_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tdir);
+        let input_mp4 = tdir.join("synthetic.mp4");
+
+        let mut gen = Command::new(&ffmpeg);
+        no_window(&mut gen);
+        let st = gen
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=640x360:r=30:d=2.6",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=2.6",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+                &input_mp4.to_string_lossy(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("Failed to run synthetic ffmpeg");
+        assert!(st.success(), "Synthetic MP4 generation failed");
+
+        let meta = probe_video(&input_mp4.to_string_lossy()).expect("probe_video failed");
+        assert!(meta.duration >= 2.0);
+        assert!(meta.has_audio);
+
+        let mut fx = EffectsSettings::default();
+        fx.banner_text = "HOOK TEST".to_string();
+        fx.banner_animation = TextAnimation::Typewriter;
+
+        let cfg = RenderConfig {
+            project: meta,
+            clips: vec![
+                ClipItem {
+                    id: "c1".into(),
+                    title: "test_c1".into(),
+                    start: 0.0,
+                    end: 1.2,
+                    score: 90.0,
+                    reason: "test".into(),
+                    selected: true,
+                },
+                ClipItem {
+                    id: "c2".into(),
+                    title: "test_c2".into(),
+                    start: 1.2,
+                    end: 2.5,
+                    score: 85.0,
+                    reason: "test".into(),
+                    selected: true,
+                },
+            ],
+            crop: CropSettings::default(),
+            effects: fx,
+            audio: AudioSettings::default(),
+            silence: SilenceSettings::default(),
+            trailer: TrailerSettings::default(),
+            subtitles: SubtitleStyle::default(),
+            words: Vec::new(),
+        };
+
+        let clip_out = tdir.join("clip_out.mp4");
+        let job_id = format!("_test_job_{}", std::process::id());
+        let (_name, dur) = render_clip_internal(
+            &job_id,
+            0,
+            &cfg.clips[0],
+            &cfg,
+            Some(&clip_out),
+            true,
+            false,
+            &mut |_, _| {},
+        )
+        .expect("render_clip_internal failed");
+        assert!(clip_out.is_file(), "Rendered clip MP4 missing");
+        assert!(dur > 0.5);
+        let probed_clip = probe_video(&clip_out.to_string_lossy()).expect("probe clip out failed");
+        assert!(probed_clip.width > 0 && probed_clip.height > 0);
+
+        let trailer_name = render_trailer_internal(&job_id, &cfg.clips, &cfg, &mut |_, _| {})
+            .expect("render_trailer_internal failed");
+        let trailer_out = output_dir().join(&trailer_name);
+        assert!(trailer_out.is_file(), "Rendered trailer MP4 missing");
+        let probed_trailer =
+            probe_video(&trailer_out.to_string_lossy()).expect("probe trailer out failed");
+        assert!(probed_trailer.duration >= 1.5);
+
+        let _ = std::fs::remove_file(&trailer_out);
+        let _ = std::fs::remove_dir_all(work_dir().join(&job_id));
+        let _ = std::fs::remove_dir_all(&tdir);
+    }
+}
