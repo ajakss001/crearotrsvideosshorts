@@ -31,6 +31,21 @@ struct SeekRequest {
     ctx: Context,
 }
 
+fn preview_dims(meta: &ProjectMeta, max_long_edge: usize) -> (usize, usize) {
+    let sw = (meta.width as usize).max(2);
+    let sh = (meta.height as usize).max(2);
+    let long = sw.max(sh);
+    let (w, h) = if long <= max_long_edge {
+        (sw, sh)
+    } else {
+        let scale = max_long_edge as f64 / long as f64;
+        ((sw as f64 * scale).round() as usize, (sh as f64 * scale).round() as usize)
+    };
+    let even_w = (w / 2 * 2).max(2);
+    let even_h = (h / 2 * 2).max(2);
+    (even_w, even_h)
+}
+
 struct SeekState {
     pending: Option<SeekRequest>,
     shutdown: bool,
@@ -166,7 +181,12 @@ impl NativePlayer {
                     "-frames:v".to_string(),
                     "1".to_string(),
                     "-vf".to_string(),
-                    format!("scale={}:{}:flags=fast_bilinear", req.w, req.h),
+                    format!(
+                        "scale={}:{}:flags={}",
+                        req.w,
+                        req.h,
+                        if req.fast_scrub { "bilinear" } else { "lanczos" }
+                    ),
                     "-f".to_string(),
                     "rawvideo".to_string(),
                     "-pix_fmt".to_string(),
@@ -295,9 +315,7 @@ impl NativePlayer {
         }
         self.last_scrub_t = clamped;
 
-        let w = 640_usize;
-        let h = (((meta.height as f64 / meta.width.max(1) as f64) * w as f64).round() as usize / 2 * 2)
-            .clamp(180, 720);
+        let (w, h) = preview_dims(meta, if fast_scrub { 960 } else { 1920 });
         let gen = self.seek_generation.fetch_add(1, Ordering::SeqCst) + 1;
 
         let (lock, cvar) = &*self.seek_sync;
@@ -341,9 +359,7 @@ impl NativePlayer {
         let path = meta.path.clone();
         let duration = meta.duration;
         let has_audio = meta.has_audio;
-        let w = 640_usize;
-        let h = (((meta.height as f64 / meta.width.max(1) as f64) * w as f64).round() as usize / 2 * 2)
-            .clamp(180, 720);
+        let (w, h) = preview_dims(meta, 1280);
         let latest = Arc::clone(&self.latest_frame);
         let stop = Arc::clone(&self.stop_flag);
         let ctx_c = ctx.clone();
@@ -489,7 +505,7 @@ impl NativePlayer {
                     "-sn",
                     "-dn",
                     "-vf",
-                    &format!("fps=24,scale={w}:{h}:flags=fast_bilinear"),
+                    &format!("fps=24,scale={w}:{h}:flags=bicubic"),
                     "-f",
                     "rawvideo",
                     "-pix_fmt",
