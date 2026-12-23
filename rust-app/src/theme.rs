@@ -400,6 +400,21 @@ pub fn collapsible_card(
     ui.add_space(10.0);
 }
 
+pub fn with_tip(resp: Response, title: &str, desc: &str) -> Response {
+    let t = title.to_string();
+    let d = desc.to_string();
+    resp.on_hover_ui(move |ui| {
+        ui.set_max_width(280.0);
+        if !t.is_empty() {
+            ui.label(RichText::new(&t).strong().size(12.0).color(TEXT_PRIMARY));
+        }
+        if !d.is_empty() {
+            ui.label(RichText::new(&d).size(11.5).color(TEXT_SECONDARY));
+        }
+    })
+}
+
+#[allow(dead_code)]
 pub fn segmented_control<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     current: &mut T,
@@ -431,6 +446,70 @@ pub fn segmented_control<T: Copy + PartialEq>(
         if active {
             p.rect_filled(cell, Rounding::same(RADIUS_CTRL), BG_ACTIVE_TILE);
             p.rect_stroke(cell, Rounding::same(RADIUS_CTRL), Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 28)));
+        } else if resp.hovered() {
+            p.rect_filled(cell, Rounding::same(RADIUS_CTRL), BG_GHOST_HOVER);
+        }
+
+        let txt_col = if active { TEXT_PRIMARY } else { TEXT_MUTED };
+        p.text(
+            cell.center(),
+            Align2::CENTER_CENTER,
+            *label,
+            FontId::new(11.5, FontFamily::Proportional),
+            txt_col,
+        );
+
+        if resp.clicked() && !active {
+            *current = *val;
+            changed = true;
+        }
+    }
+    ui.add_space(4.0);
+    changed
+}
+
+pub fn segmented_control_tips<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    current: &mut T,
+    items: &[(T, &str, &str)],
+) -> bool {
+    let mut changed = false;
+    let n = items.len().max(1);
+    let total_w = ui.available_width().max(120.0);
+    let h = 30.0_f32;
+    let (outer, _) = ui.allocate_exact_size(Vec2::new(total_w, h), Sense::hover());
+    let p = ui.painter_at(outer);
+
+    p.rect_filled(outer, Rounding::same(RADIUS_CARD), BG_INPUT);
+    p.rect_stroke(outer, Rounding::same(RADIUS_CARD), Stroke::new(1.0_f32, BORDER_SUBTLE));
+
+    let pad = 3.0_f32;
+    let inner_w = (outer.width() - pad * 2.0).max(40.0);
+    let item_w = inner_w / n as f32;
+
+    for (idx, (val, label, tip)) in items.iter().enumerate() {
+        let cell = Rect::from_min_size(
+            Pos2::new(outer.left() + pad + idx as f32 * item_w, outer.top() + pad),
+            Vec2::new(item_w, h - pad * 2.0),
+        );
+        let id = ui.make_persistent_id(("segt", outer.min.x as i32, outer.min.y as i32, idx));
+        let resp = ui
+            .interact(cell, id, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = if !tip.is_empty() {
+            with_tip(resp, label, tip)
+        } else {
+            resp
+        };
+        let active = *current == *val;
+
+        if active {
+            p.rect_filled(cell, Rounding::same(RADIUS_CTRL), BG_ACTIVE_TILE);
+            p.rect_stroke(
+                cell,
+                Rounding::same(RADIUS_CTRL),
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
+            );
         } else if resp.hovered() {
             p.rect_filled(cell, Rounding::same(RADIUS_CTRL), BG_GHOST_HOVER);
         }
@@ -501,6 +580,65 @@ pub fn grid_selector<T: Clone + PartialEq>(
                     changed = true;
                 }
                 let _ = (row_idx, col_idx);
+            }
+        });
+        ui.add_space(4.0);
+    }
+    changed
+}
+
+pub fn grid_selector_tips<T: Clone + PartialEq>(
+    ui: &mut egui::Ui,
+    cols: usize,
+    current: &mut T,
+    items: &[(T, &str, &str)],
+) -> bool {
+    let mut changed = false;
+    let cols = cols.max(1);
+    let gap = 6.0_f32;
+    let avail_w = ui.available_width().max(100.0);
+    let tile_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32).max(40.0);
+    let tile_h = 30.0_f32;
+
+    for chunk in items.chunks(cols) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (val, label, tip) in chunk {
+                let (rect, resp) =
+                    ui.allocate_exact_size(Vec2::new(tile_w, tile_h), Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let resp = if !tip.is_empty() {
+                    with_tip(resp, label, tip)
+                } else {
+                    resp
+                };
+                let active = *current == *val;
+                let fill = if active {
+                    BG_ACTIVE_TILE
+                } else if resp.hovered() {
+                    BG_GHOST_HOVER
+                } else {
+                    BG_INPUT
+                };
+                let stroke = if active {
+                    Stroke::new(1.0_f32, ACCENT)
+                } else {
+                    Stroke::new(1.0_f32, BORDER_SUBTLE)
+                };
+                let p = ui.painter_at(rect);
+                p.rect_filled(rect, Rounding::same(RADIUS_CTRL), fill);
+                p.rect_stroke(rect, Rounding::same(RADIUS_CTRL), stroke);
+                p.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    *label,
+                    FontId::new(11.5, FontFamily::Proportional),
+                    if active { TEXT_PRIMARY } else { TEXT_SECONDARY },
+                );
+                if resp.clicked() && !active {
+                    *current = val.clone();
+                    changed = true;
+                }
             }
         });
         ui.add_space(4.0);
@@ -596,6 +734,130 @@ pub fn pro_slider_f32(
 
     ui.add_space(4.0);
     changed
+}
+
+pub fn pro_slider_f32_tip(
+    ui: &mut egui::Ui,
+    label: &str,
+    val: &mut f32,
+    range: RangeInclusive<f32>,
+    suffix: &str,
+    decimals: usize,
+    tip_title: &str,
+    tip_desc: &str,
+) -> bool {
+    let min = *range.start();
+    let max = *range.end();
+    let span = (max - min).abs().max(1e-6);
+
+    let formatted = if suffix.is_empty() {
+        format!("{:.prec$}", *val, prec = decimals)
+    } else {
+        format!("{:.prec$}{suffix}", *val, prec = decimals)
+    };
+
+    ui.horizontal(|ui| {
+        let lr = ui.label(RichText::new(label).size(12.0).color(TEXT_SECONDARY));
+        if !tip_desc.is_empty() {
+            let _ = with_tip(lr, tip_title, tip_desc);
+        }
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                RichText::new(formatted)
+                    .monospace()
+                    .size(11.5)
+                    .color(TEXT_PRIMARY),
+            );
+        });
+    });
+
+    let avail_w = ui.available_width().max(80.0);
+    let sense = if ui.is_enabled() {
+        Sense::click_and_drag()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, 16.0), sense);
+    let resp = if !tip_desc.is_empty() {
+        with_tip(resp, tip_title, tip_desc)
+    } else {
+        resp
+    };
+    let mut changed = false;
+
+    if ui.is_enabled() && (resp.clicked() || resp.dragged()) {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let pad = 6.0_f32;
+            let track_w = (rect.width() - pad * 2.0).max(10.0);
+            let frac = ((pos.x - (rect.left() + pad)) / track_w).clamp(0.0, 1.0);
+            let next = (min + frac * span).clamp(min, max);
+            if (next - *val).abs() > 1e-6 {
+                *val = next;
+                changed = true;
+            }
+        }
+    }
+
+    let p = ui.painter_at(rect);
+    let pad = 6.0_f32;
+    let y = rect.center().y;
+    let x0 = rect.left() + pad;
+    let x1 = rect.right() - pad;
+    let tw = (x1 - x0).max(1.0);
+
+    let norm = ((*val - min) / span).clamp(0.0, 1.0);
+    let thumb_x = x0 + norm * tw;
+
+    let track_rect = Rect::from_min_max(Pos2::new(x0, y - 1.75), Pos2::new(x1, y + 1.75));
+    p.rect_filled(track_rect, Rounding::same(2.0), Color32::from_rgb(44, 44, 54));
+
+    let fill_start_x = if min < 0.0 && max > 0.0 {
+        let zero_norm = (-min / span).clamp(0.0, 1.0);
+        x0 + zero_norm * tw
+    } else {
+        x0
+    };
+    let (fx0, fx1) = if thumb_x >= fill_start_x {
+        (fill_start_x, thumb_x)
+    } else {
+        (thumb_x, fill_start_x)
+    };
+    if (fx1 - fx0).abs() > 0.5 {
+        p.rect_filled(
+            Rect::from_min_max(Pos2::new(fx0, y - 1.75), Pos2::new(fx1, y + 1.75)),
+            Rounding::same(2.0),
+            ACCENT,
+        );
+    }
+
+    let r = if resp.hovered() || resp.dragged() { 6.5 } else { 5.5 };
+    p.circle_filled(Pos2::new(thumb_x, y), r, TEXT_PRIMARY);
+    p.circle_stroke(Pos2::new(thumb_x, y), r, Stroke::new(1.0_f32, BG_STAGE));
+
+    ui.add_space(4.0);
+    changed
+}
+
+pub fn pro_slider_i32_tip(
+    ui: &mut egui::Ui,
+    label: &str,
+    val: &mut i32,
+    range: RangeInclusive<i32>,
+    suffix: &str,
+    tip_title: &str,
+    tip_desc: &str,
+) -> bool {
+    let mut f = *val as f32;
+    let min = *range.start();
+    let max = *range.end();
+    if pro_slider_f32_tip(ui, label, &mut f, (min as f32)..=(max as f32), suffix, 0, tip_title, tip_desc) {
+        let next = (f.round() as i32).clamp(min, max);
+        if next != *val {
+            *val = next;
+            return true;
+        }
+    }
+    false
 }
 
 pub fn pro_slider_i32(

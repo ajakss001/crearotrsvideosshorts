@@ -10,6 +10,7 @@ use crate::models::{
     AnalyzePreset, AudioSettings, ClipItem, CropSettings, EditVersionSlot, EffectsSettings,
     ProjectMeta, SilenceSettings, SubtitleStyle, SubtitleWord, TrailerSettings,
 };
+use crate::nle_models::{EditorMode, NleSequence};
 
 pub const MAX_BACKUPS: usize = 10;
 
@@ -45,6 +46,10 @@ pub struct ProjectSnapshot {
     pub version_slots: Vec<EditVersionSlot>,
     #[serde(default)]
     pub active_version_slot: usize,
+    #[serde(default)]
+    pub editor_mode: EditorMode,
+    #[serde(default)]
+    pub nle: NleSequence,
 }
 
 #[derive(Debug, Clone)]

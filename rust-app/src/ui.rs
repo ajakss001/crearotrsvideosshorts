@@ -28,6 +28,13 @@ use crate::models::{
     SpeedRampMode, SubtitleStyle, SubtitleWord, TextAnimation, TrailerSettings,
     TrailerTransition, UserPreset,
 };
+use crate::nle_models::{
+    BlendMode, EditorMode, MediaAsset, MediaKind, NleClipColor, NleHistory, NleSelection,
+    NleSequence, NleTextClip, TargetTrack,
+};
+use crate::nle_preview::NlePreviewEngine;
+use crate::nle_renderer::spawn_nle_render_job;
+use crate::nle_timeline::NleTimelineWidget;
 use crate::player::NativePlayer;
 use crate::projects::{
     self, generate_thumbnail_async, load_project, new_project_id, projects_dir,
@@ -50,10 +57,11 @@ use crate::style_pack::{
 };
 use crate::theme::{
     accent_cta_button, apply_pro_theme, collapsible_card, format_timecode, ghost_button,
-    ghost_button_tinted, ghost_toggle, grid_selector, install_pro_fonts, pro_slider_f32,
-    pro_slider_i32, pro_slider_u32, secondary_button, section_card, segmented_control, ACCENT,
-    BG_ACTIVE_TILE, BG_CARD, BG_INPUT, BG_PANEL, BG_STAGE, BORDER_DIVIDER, BORDER_SUBTLE,
-    RADIUS_CARD, RADIUS_CTRL, STATUS_AMBER, STATUS_GREEN, STATUS_RED, TEXT_MUTED, TEXT_PRIMARY,
+    ghost_button_tinted, ghost_toggle, grid_selector, grid_selector_tips, install_pro_fonts,
+    pro_slider_f32, pro_slider_f32_tip, pro_slider_i32, pro_slider_i32_tip, pro_slider_u32,
+    secondary_button, section_card, segmented_control_tips, with_tip, ACCENT, BG_ACTIVE_TILE,
+    BG_CARD, BG_INPUT, BG_PANEL, BG_STAGE, BORDER_DIVIDER, BORDER_SUBTLE, RADIUS_CARD,
+    RADIUS_CTRL, STATUS_AMBER, STATUS_GREEN, STATUS_RED, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
 use crate::timeline::TimelineWidget;
@@ -175,6 +183,13 @@ pub struct ShortCutApp {
     pack_name: String,
     pack_author: String,
     pack_desc: String,
+
+    editor_mode: EditorMode,
+    nle: NleSequence,
+    nle_selection: NleSelection,
+    nle_history: NleHistory,
+    nle_timeline: NleTimelineWidget,
+    nle_preview: NlePreviewEngine,
 }
 
 impl ShortCutApp {
@@ -284,6 +299,12 @@ impl ShortCutApp {
             pack_name: "My Morozov Pack".to_string(),
             pack_author: "Morozov Creator".to_string(),
             pack_desc: "Фирменный стиль (цвет + звук + титры)".to_string(),
+            editor_mode: EditorMode::SmartCuts,
+            nle: NleSequence::default(),
+            nle_selection: NleSelection::None,
+            nle_history: NleHistory::default(),
+            nle_timeline: NleTimelineWidget::new(),
+            nle_preview: NlePreviewEngine::new(),
         };
 
         if rec.crashed {
@@ -437,6 +458,8 @@ impl ShortCutApp {
             show_safe_zone: self.show_safe_zone,
             version_slots: self.version_slots.clone(),
             active_version_slot: self.active_version_slot,
+            editor_mode: self.editor_mode,
+            nle: self.nle.clone(),
         })
     }
 
@@ -488,6 +511,10 @@ impl ShortCutApp {
             self.active_version_slot = 0;
         }
         self.hook_report = None;
+        self.editor_mode = snap.editor_mode;
+        self.nle = snap.nle;
+        self.nle_selection = NleSelection::None;
+        self.nle_history.clear();
         self.last_saved_unix = Some(saved_ts);
         self.last_autosave_at = Instant::now();
 
@@ -846,9 +873,262 @@ impl ShortCutApp {
         );
     }
 
+    fn create_new_nle_project(&mut self, ctx: &egui::Context) {
+        self.player.stop();
+        self.nle_preview.stop();
+        self.project = None;
+        self.clips.clear();
+        self.active_clip_idx = None;
+        self.nle = NleSequence::default();
+        self.nle_selection = NleSelection::None;
+        self.nle_history.clear();
+        self.nle_preview.current_time = 0.0;
+        self.editor_mode = EditorMode::FullNle;
+        self.current_project_id = Some(new_project_id(unix_now()));
+        self.current_project_name = "Новый монтаж".to_string();
+        self.crop.aspect_ratio = AspectRatio::Horizontal16x9;
+        self.view = AppView::Editor;
+        let _ = ctx;
+        self.show_toast("Создан пустой проект полного монтажа", false);
+    }
+
+    fn import_nle_paths(&mut self, paths: Vec<PathBuf>, place_first: bool, ctx: &egui::Context) {
+        let mut added = 0_usize;
+        let mut first_sel: Option<NleSelection> = None;
+        for path in paths {
+            let Some(kind) = MediaKind::from_path(&path) else {
+                continue;
+            };
+            let pstr = path.to_string_lossy().to_string();
+            let fname = path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "media".to_string());
+
+            let asset = match kind {
+                MediaKind::Video => {
+                    if let Ok(m) = probe_video(&pstr) {
+                        MediaAsset {
+                            id: String::new(),
+                            path: pstr,
+                            filename: fname,
+                            kind,
+                            duration: m.duration.max(0.5),
+                            width: m.width,
+                            height: m.height,
+                            fps: m.fps,
+                            has_audio: m.has_audio,
+                        }
+                    } else {
+                        continue;
+                    }
+                }
+                MediaKind::Image => {
+                    let (w, h) = image::image_dimensions(&path).unwrap_or((1280, 720));
+                    MediaAsset {
+                        id: String::new(),
+                        path: pstr,
+                        filename: fname,
+                        kind,
+                        duration: 5.0,
+                        width: w,
+                        height: h,
+                        fps: 0.0,
+                        has_audio: false,
+                    }
+                }
+                MediaKind::Audio => {
+                    let dur = probe_video(&pstr).map(|m| m.duration).unwrap_or(30.0).max(0.5);
+                    MediaAsset {
+                        id: String::new(),
+                        path: pstr,
+                        filename: fname,
+                        kind,
+                        duration: dur,
+                        width: 0,
+                        height: 0,
+                        fps: 0.0,
+                        has_audio: true,
+                    }
+                }
+            };
+
+            let id = self.nle.upsert_asset(asset);
+            added += 1;
+            if place_first && first_sel.is_none() {
+                let target = match kind {
+                    MediaKind::Video => TargetTrack::V1,
+                    MediaKind::Image => TargetTrack::V2,
+                    MediaKind::Audio => TargetTrack::A2,
+                };
+                self.nle_history.record(&self.nle);
+                first_sel = self.nle.add_asset_to_track(&id, target, None);
+            }
+        }
+        if let Some(sel) = first_sel {
+            self.nle_selection = sel;
+            self.nle_preview.request_at(&self.nle, self.nle_preview.current_time, false, ctx);
+        }
+        if added > 0 {
+            self.show_toast(format!("Добавлено исходников: {added}"), false);
+        } else {
+            self.show_toast("Не найдены поддерживаемые видео/фото/аудио файлы", true);
+        }
+    }
+
+    fn import_nle_files_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(paths) = rfd::FileDialog::new()
+            .add_filter(
+                "Медиафайлы (Видео / Фото / Аудио)",
+                &["mp4", "mov", "mkv", "webm", "avi", "m4v", "png", "jpg", "jpeg", "webp", "mp3", "wav", "m4a", "aac", "ogg"],
+            )
+            .pick_files()
+        {
+            self.import_nle_paths(paths, self.nle.video_clips.is_empty(), ctx);
+        }
+    }
+
+    fn nle_add_text_at_playhead(&mut self) {
+        self.nle_history.record(&self.nle);
+        let id = self.nle.next_id("tx");
+        let st = self.nle_preview.current_time.max(0.0);
+        self.nle.text_clips.push(NleTextClip::default_at(id, "Новый титр".to_string(), st, 4.0));
+        self.nle_selection = NleSelection::Text(self.nle.text_clips.len() - 1);
+        self.show_toast("Добавлен текстовый титр на T1", false);
+    }
+
+    fn nle_split_selected(&mut self, ctx: &egui::Context) {
+        if let Some(right) = self.nle.split_at(self.nle_selection, self.nle_preview.current_time) {
+            self.nle_selection = right;
+            self.nle_preview.request_at(&self.nle, self.nle_preview.current_time, false, ctx);
+            self.show_toast("Клип разрезан по плейхеду", false);
+        } else {
+            self.show_toast("Выберите клип и поставьте ползунок внутри него", true);
+        }
+    }
+
+    fn nle_delete_selected(&mut self, ripple: bool) {
+        if self.nle_selection == NleSelection::None {
+            return;
+        }
+        self.nle_history.record(&self.nle);
+        self.nle.delete_selection(self.nle_selection, ripple);
+        self.nle_selection = NleSelection::None;
+        self.show_toast(if ripple { "Удалено со сдвигом" } else { "Клип удалён" }, false);
+    }
+
+    fn nle_undo(&mut self, ctx: &egui::Context) {
+        if let Some(prev) = self.nle_history.undo(&self.nle) {
+            self.nle = prev;
+            self.nle_selection = NleSelection::None;
+            self.nle_preview.request_at(&self.nle, self.nle_preview.current_time, false, ctx);
+            self.show_toast("Отмена (Ctrl+Z)", false);
+        }
+    }
+
+    fn nle_redo(&mut self, ctx: &egui::Context) {
+        if let Some(next) = self.nle_history.redo(&self.nle) {
+            self.nle = next;
+            self.nle_selection = NleSelection::None;
+            self.nle_preview.request_at(&self.nle, self.nle_preview.current_time, false, ctx);
+            self.show_toast("Повтор (Ctrl+Y)", false);
+        }
+    }
+
+    fn start_nle_export(&mut self, ctx: &egui::Context) {
+        if !self.license_state.is_active() {
+            self.show_license = true;
+            self.show_toast("Активируйте Morozov Studio Pro для экспорта ролика", true);
+            return;
+        }
+        if self.nle.total_duration() < 0.2 {
+            self.show_toast("Таймлайн монтажа пуст — добавьте исходники", true);
+            return;
+        }
+        if self.render_state.lock().map(|s| s.running).unwrap_or(false) {
+            return;
+        }
+        if let Ok(mut st) = self.render_state.lock() {
+            st.running = true;
+            st.progress = 1.0;
+            st.message = "Запуск многодорожечного рендера монтажа...".to_string();
+            st.outputs.clear();
+            st.error = None;
+        }
+        let ctrl = RenderControl::new(Some(ctx.clone()));
+        self.render_ctrl = Some(ctrl.clone());
+        spawn_nle_render_job(
+            self.nle.clone(),
+            self.crop.clone(),
+            self.effects.clone(),
+            self.audio.clone(),
+            Arc::clone(&self.render_state),
+            ctrl,
+        );
+    }
+
+    fn send_smart_cuts_to_nle(&mut self, ctx: &egui::Context) {
+        let Some(meta) = self.project.clone() else {
+            self.editor_mode = EditorMode::FullNle;
+            return;
+        };
+        self.player.stop();
+        self.nle_history.record(&self.nle);
+        self.nle.import_from_smart_cuts(&meta, &self.clips, &self.effects, &self.audio, &self.trailer);
+        self.nle_selection = if !self.nle.video_clips.is_empty() {
+            NleSelection::Video(0)
+        } else {
+            NleSelection::None
+        };
+        self.nle_preview.current_time = 0.0;
+        self.editor_mode = EditorMode::FullNle;
+        self.nle_preview.request_at(&self.nle, 0.0, false, ctx);
+        self.show_toast("Сцены, цвет, музыка и титры перенесены в Полный монтаж!", false);
+    }
+
     fn handle_hotkeys(&mut self, ctx: &egui::Context) {
         if ctx.wants_keyboard_input() {
             return;
+        }
+        if self.editor_mode == EditorMode::FullNle && self.view == AppView::Editor {
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Z)) {
+                self.nle_undo(ctx);
+                return;
+            }
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Y)) {
+                self.nle_redo(ctx);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::Delete)) {
+                let shift = ctx.input(|i| i.modifiers.shift);
+                self.nle_delete_selected(shift);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::C)) {
+                self.nle_history.record(&self.nle);
+                self.nle_split_selected(ctx);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::Space)) {
+                self.nle_preview.toggle_play(&self.nle, self.loop_clip, ctx);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::ArrowLeft)) {
+                let step = if ctx.input(|i| i.modifiers.shift) { 1.0 } else { 1.0 / 30.0 };
+                self.nle_preview.stop();
+                self.nle_preview.request_at(&self.nle, (self.nle_preview.current_time - step).max(0.0), false, ctx);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::ArrowRight)) {
+                let step = if ctx.input(|i| i.modifiers.shift) { 1.0 } else { 1.0 / 30.0 };
+                self.nle_preview.stop();
+                self.nle_preview.request_at(&self.nle, self.nle_preview.current_time + step, false, ctx);
+                return;
+            }
+            if ctx.input(|i| i.key_pressed(Key::B)) {
+                self.bypass = !self.bypass;
+                return;
+            }
         }
         let meta_opt = self.project.clone();
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::O)) {
@@ -915,6 +1195,7 @@ impl eframe::App for ShortCutApp {
             c.cancel();
         }
         self.player.stop();
+        self.nle_preview.stop();
         self.sync_current_project_record(None);
         if let Some(snap) = self.build_snapshot("exit") {
             let _ = recovery::write_autosave(&snap);
@@ -1047,11 +1328,18 @@ impl eframe::App for ShortCutApp {
             self.hook_report = Some(rep);
         }
 
-        // 2. Poll player frames & drag-and-drop video files
+        // 2. Poll player frames & drag-and-drop video/image/audio files
         self.player.poll_frame(ctx);
+        if self.editor_mode == EditorMode::FullNle && self.view == AppView::Editor {
+            self.nle_preview.tick(&self.nle, self.loop_clip, ctx);
+        }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
-        if let Some(p) = dropped.into_iter().next() {
-            self.open_video_path(p, ctx);
+        if !dropped.is_empty() {
+            if self.editor_mode == EditorMode::FullNle && self.view == AppView::Editor {
+                self.import_nle_paths(dropped, self.nle.video_clips.is_empty(), ctx);
+            } else if let Some(p) = dropped.into_iter().next() {
+                self.open_video_path(p, ctx);
+            }
         }
         self.handle_hotkeys(ctx);
 
@@ -1094,14 +1382,15 @@ impl eframe::App for ShortCutApp {
                     ui.add_space(4.0);
 
                     if self.view == AppView::Editor {
-                        if ghost_button(ui, "← Проекты").clicked() {
+                        if with_tip(ghost_button(ui, "← Проекты"), "Главный экран", "Вернуться к списку проектов (текущий проект сохранится автоматически).").clicked() {
                             self.player.stop();
+                            self.nle_preview.stop();
                             self.sync_current_project_record(Some(ctx));
                             self.view = AppView::Home;
                         }
                     }
 
-                    if ghost_button(ui, "Открыть видео").clicked() {
+                    if with_tip(ghost_button(ui, "Открыть видео"), "Открыть видеофайл (Ctrl+O)", "Загрузить ролик напрямую с диска без копирования для быстрой нарезки.").clicked() {
                         if let Some(path) = rfd::FileDialog::new()
                             .add_filter("Видео", &["mp4", "mov", "mkv", "webm", "avi"])
                             .pick_file()
@@ -1112,29 +1401,57 @@ impl eframe::App for ShortCutApp {
 
                     if self.view == AppView::Editor {
                         ui.add_space(6.0);
+                        if with_tip(
+                            ghost_toggle(ui, self.editor_mode == EditorMode::SmartCuts, "Нарезки"),
+                            "Режим AI-нарезок",
+                            "Автоматический поиск лучших моментов, Shorts/TikTok/Reels, Edit DNA и Хук-Матрица.",
+                        )
+                        .clicked()
+                        {
+                            self.nle_preview.stop();
+                            self.editor_mode = EditorMode::SmartCuts;
+                        }
+                        if with_tip(
+                            ghost_toggle(ui, self.editor_mode == EditorMode::FullNle, "Монтаж"),
+                            "Режим полного монтажа (Premiere / CapCut)",
+                            "Много исходников, дорожки V1/V2/A1/A2/T1, масштаб, прозрачность, цвет и режимы наложения.",
+                        )
+                        .clicked()
+                        {
+                            self.player.stop();
+                            if self.nle.video_clips.is_empty() && self.project.is_some() {
+                                self.send_smart_cuts_to_nle(ctx);
+                            } else {
+                                self.editor_mode = EditorMode::FullNle;
+                                self.nle_preview.request_at(&self.nle, self.nle_preview.current_time, false, ctx);
+                            }
+                        }
+
+                        ui.add_space(6.0);
                         for slot_idx in 0..3 {
                             let lbl = self.version_slots.get(slot_idx).map(|s| s.name.as_str()).unwrap_or("A");
-                            if ghost_toggle(ui, self.active_version_slot == slot_idx, lbl)
-                                .on_hover_text(format!("Версия монтажа {lbl} (A/B/C внутри проекта)"))
-                                .clicked()
+                            if with_tip(
+                                ghost_toggle(ui, self.active_version_slot == slot_idx, lbl),
+                                &format!("Версия монтажа {lbl}"),
+                                "Переключайтесь между 3 независимыми вариантами стиля (A / B / C) внутри одного проекта.",
+                            )
+                            .clicked()
                             {
                                 self.switch_version_slot(slot_idx);
                             }
                         }
-                        if let Some(ref meta) = self.project {
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}  •  {}×{}  •  {:.0} FPS  •  {}",
-                                    meta.filename,
-                                    meta.width,
-                                    meta.height,
-                                    meta.fps,
-                                    format_timecode(meta.duration)
-                                ))
-                                .size(11.5)
-                                .color(TEXT_MUTED),
-                            );
+                        if self.editor_mode == EditorMode::SmartCuts {
+                            if let Some(ref meta) = self.project {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}  •  {}×{}  •  {:.0} FPS",
+                                        meta.filename, meta.width, meta.height, meta.fps
+                                    ))
+                                    .size(11.0)
+                                    .color(TEXT_MUTED),
+                                );
+                            }
                         }
                     }
 
@@ -1142,26 +1459,42 @@ impl eframe::App for ShortCutApp {
                         if self.view == AppView::Editor {
                             let is_rendering =
                                 self.render_state.lock().map(|s| s.running).unwrap_or(false);
-                            let exp_lbl = if self.trailer.merge_clips {
-                                "Собрать Трейлер"
-                            } else {
-                                "Экспорт"
-                            };
-                            if accent_cta_button(ui, exp_lbl, self.project.is_some() && !is_rendering)
+                            if self.editor_mode == EditorMode::FullNle {
+                                if with_tip(
+                                    accent_cta_button(ui, "Экспорт ролика", self.nle.total_duration() > 0.2 && !is_rendering),
+                                    "Экспорт готового ролика",
+                                    "Склеить все дорожки V1/V2/A1/A2/T1 с цветом, прозрачностью и мастерингом звука в итоговый MP4.",
+                                )
                                 .clicked()
-                            {
-                                self.start_export(ctx);
+                                {
+                                    self.start_nle_export(ctx);
+                                }
+                            } else {
+                                let exp_lbl = if self.trailer.merge_clips {
+                                    "Собрать Трейлер"
+                                } else {
+                                    "Экспорт"
+                                };
+                                if with_tip(
+                                    accent_cta_button(ui, exp_lbl, self.project.is_some() && !is_rendering),
+                                    "Экспорт отмеченных сцен",
+                                    "Отрендерить выбранные клипы (или склеить AAA-трейлер) в папку output/.",
+                                )
+                                .clicked()
+                                {
+                                    self.start_export(ctx);
+                                }
                             }
                             ui.add_space(4.0);
                         }
 
-                        if ghost_button(ui, "?").on_hover_text("Горячие клавиши").clicked() {
+                        if with_tip(ghost_button(ui, "?"), "Горячие клавиши", "Открыть шпаргалку по всем клавишам быстрого монтажа (Space, C, Ctrl+Z, Delete, J/K/L).").clicked() {
                             self.show_hotkeys = !self.show_hotkeys;
                         }
-                        if self.view == AppView::Editor && ghost_button(ui, "Пакеты").on_hover_text("Пресеты и шифрованные .mrzpack").clicked() {
+                        if self.view == AppView::Editor && with_tip(ghost_button(ui, "Пакеты"), "Пресеты и стиль-паки (.mrzpack)", "Сохраняйте, применяйте и делитесь зашифрованными наборами цвета, звука и титров.").clicked() {
                             self.show_presets = !self.show_presets;
                         }
-                        if ghost_button(ui, "Бэкапы").clicked() {
+                        if with_tip(ghost_button(ui, "Бэкапы"), "Автосейвы и бэкапы", "Просмотреть и восстановить историю автосохранений и аварийных снимков проекта.").clicked() {
                             self.show_backups = !self.show_backups;
                             if self.show_backups {
                                 self.backup_list = recovery::list_backups();
@@ -1184,9 +1517,12 @@ impl eframe::App for ShortCutApp {
                         } else {
                             TEXT_SECONDARY
                         };
-                        if ghost_button_tinted(ui, &hunt_lbl, hunt_col)
-                            .on_hover_text("Перехват откатов OBS / NVIDIA ShadowPlay")
-                            .clicked()
+                        if with_tip(
+                            ghost_button_tinted(ui, &hunt_lbl, hunt_col),
+                            "Охотник за клипами (OBS / ShadowPlay)",
+                            "Автоматически подхватывает новые откаты из папки записи в фоне (0% нагрузки).",
+                        )
+                        .clicked()
                         {
                             self.show_hunter = !self.show_hunter;
                         }
@@ -1202,7 +1538,13 @@ impl eframe::App for ShortCutApp {
                         } else {
                             STATUS_AMBER
                         };
-                        if ghost_button_tinted(ui, lic_lbl, lic_col).clicked() {
+                        if with_tip(
+                            ghost_button_tinted(ui, lic_lbl, lic_col),
+                            "Лицензия Morozov Studio Pro",
+                            "Статус лицензии, HWID устройства и активация персонального ключа Ed25519.",
+                        )
+                        .clicked()
+                        {
                             self.show_license = !self.show_license;
                         }
 
@@ -1215,14 +1557,26 @@ impl eframe::App for ShortCutApp {
                             .unwrap_or(false);
                         let upd_text = if has_update { "• Обновления" } else { "Обновления" };
                         let upd_col = if has_update { ACCENT } else { TEXT_SECONDARY };
-                        if ghost_button_tinted(ui, upd_text, upd_col).clicked() {
+                        if with_tip(
+                            ghost_button_tinted(ui, upd_text, upd_col),
+                            "Центр обновлений",
+                            "Проверить и установить свежую версию Morozov Studio прямо из программы.",
+                        )
+                        .clicked()
+                        {
                             self.show_updater = !self.show_updater;
                             if self.show_updater {
                                 check_for_updates_async(Arc::clone(&self.update_state), ctx.clone());
                             }
                         }
 
-                        if ghost_button(ui, "Хранилище").clicked() {
+                        if with_tip(
+                            ghost_button(ui, "Хранилище"),
+                            "Хранилище и очистка диска",
+                            "Показать сколько занимают экспорты и временный кэш, безопасно освободить место.",
+                        )
+                        .clicked()
+                        {
                             self.show_storage = !self.show_storage;
                             self.confirm_clear_exports = false;
                             if self.show_storage {
@@ -1331,10 +1685,10 @@ impl eframe::App for ShortCutApp {
                 });
         } else {
 
-        // --- LEFT SIDEBAR: ANALYSIS MODE & CLIPS ---
+        // --- LEFT SIDEBAR: ANALYSIS MODE (SmartCuts) OR MEDIA POOL (FullNle) ---
         egui::SidePanel::left("clips_panel")
-            .default_width(272.0)
-            .width_range(240.0..=350.0)
+            .default_width(282.0)
+            .width_range(248.0..=370.0)
             .frame(
                 egui::Frame::none()
                     .fill(BG_PANEL)
@@ -1342,7 +1696,22 @@ impl eframe::App for ShortCutApp {
                     .stroke(Stroke::new(1.0_f32, BORDER_DIVIDER)),
             )
             .show(ctx, |ui| {
-                section_card(ui, "РЕЖИМ АНАЛИЗА", |ui| {
+                if self.editor_mode == EditorMode::FullNle {
+                    self.ui_left_media_pool(ui, ctx);
+                } else {
+                    if self.project.is_some() {
+                        if with_tip(
+                            secondary_button(ui, "→ В Полный монтаж (NLE)"),
+                            "Перенести всё в многодорожечный монтаж",
+                            "Отправляет отмеченные сцены, цвет, музыку и заголовки на дорожки V1/V2/A1/A2/T1.",
+                        )
+                        .clicked()
+                        {
+                            self.send_smart_cuts_to_nle(ctx);
+                        }
+                        ui.add_space(6.0);
+                    }
+                    section_card(ui, "РЕЖИМ АНАЛИЗА", |ui| {
                     let mut chosen = self.analyze_preset.clone();
                     let changed = grid_selector(
                         ui,
@@ -1488,12 +1857,13 @@ impl eframe::App for ShortCutApp {
                 if mutated_clips {
                     self.trigger_autosave("autosave", false);
                 }
+                } // end SmartCuts sidebar
             });
 
-        // --- RIGHT INSPECTOR: SEGMENTED CONTROL + PRO CARDS ---
+        // --- RIGHT INSPECTOR: SEGMENTED CONTROL WITH TOOLTIPS + PRO CARDS ---
         egui::SidePanel::right("inspector_panel")
-            .default_width(380.0)
-            .width_range(336.0..=480.0)
+            .default_width(384.0)
+            .width_range(340.0..=480.0)
             .frame(
                 egui::Frame::none()
                     .fill(BG_PANEL)
@@ -1501,16 +1871,16 @@ impl eframe::App for ShortCutApp {
                     .stroke(Stroke::new(1.0_f32, BORDER_DIVIDER)),
             )
             .show(ctx, |ui| {
-                segmented_control(
+                segmented_control_tips(
                     ui,
                     &mut self.tab,
                     &[
-                        (InspectorTab::Frame, "Кадр"),
-                        (InspectorTab::ColorFx, "Цвет"),
-                        (InspectorTab::Text, "Текст"),
-                        (InspectorTab::Audio, "Звук"),
-                        (InspectorTab::HookAi, "Хук"),
-                        (InspectorTab::ProAi, "Pro AI"),
+                        (InspectorTab::Frame, "Кадр", "Формат, масштаб, позиция, прозрачность, поворот, наложение и частота кадров."),
+                        (InspectorTab::ColorFx, "Цвет", "Цветокоррекция Lumetri, 3D LUT, фильтры CapCut, резкость, виньетка и Анти-мыло."),
+                        (InspectorTab::Text, "Текст", "Добавление и стиль текстовых титров, шрифты, анимации появления и обводка."),
+                        (InspectorTab::Audio, "Звук", "Громкость клипа, лимитер, эквалайзер, компрессор, шумодав и фоновая музыка."),
+                        (InspectorTab::HookAi, "Хук", "Офлайн-аудит первых 5 секунд ролика с оценкой удержания (0–100)."),
+                        (InspectorTab::ProAi, "Pro AI", "Edit DNA, Хук-Матрица A/B, 1-проходной пакет публикации и стиль-паки .mrzpack."),
                     ],
                 );
                 ui.add_space(8.0);
@@ -1556,6 +1926,328 @@ impl eframe::App for ShortCutApp {
                     }
                 }
 
+                if self.editor_mode == EditorMode::FullNle {
+                    // --- FULL NLE MONITOR SUB-HEADER ---
+                    ui.horizontal(|ui| {
+                        let sel_lbl = match self.nle_selection {
+                            NleSelection::Video(i) => self
+                                .nle
+                                .video_clips
+                                .get(i)
+                                .map(|c| format!("{} ({:.1}с)", c.name, c.timeline_duration()))
+                                .unwrap_or_else(|| "Монтаж (NLE)".to_string()),
+                            NleSelection::Audio(i) => self
+                                .nle
+                                .audio_clips
+                                .get(i)
+                                .map(|c| format!("♪ {} ({:.1}с)", c.name, c.timeline_duration()))
+                                .unwrap_or_else(|| "Монтаж (NLE)".to_string()),
+                            NleSelection::Text(i) => self
+                                .nle
+                                .text_clips
+                                .get(i)
+                                .map(|c| format!("T «{}»", c.text.lines().next().unwrap_or("Титр")))
+                                .unwrap_or_else(|| "Монтаж (NLE)".to_string()),
+                            NleSelection::None => "Полный монтаж (NLE)".to_string(),
+                        };
+                        ui.label(RichText::new(sel_lbl).strong().size(13.0).color(TEXT_PRIMARY));
+                        ui.label(
+                            RichText::new(format!(
+                                "• {} • {:.1}с",
+                                self.crop.aspect_ratio.label(),
+                                self.nle.total_duration()
+                            ))
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                        );
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if with_tip(
+                                ghost_toggle(ui, self.bypass, "До / После (B)"),
+                                "Сравнение до и после (B)",
+                                "Временно отключает цветокоррекцию и эффекты на мониторе.",
+                            )
+                            .clicked()
+                            {
+                                self.bypass = !self.bypass;
+                            }
+                            if with_tip(
+                                ghost_toggle(ui, self.show_safe_zone, "Сетка 9:16"),
+                                "Безопасная зона",
+                                "Показывает область, не перекрываемую интерфейсом TikTok / Reels / Shorts.",
+                            )
+                            .clicked()
+                            {
+                                self.show_safe_zone = !self.show_safe_zone;
+                            }
+                            if with_tip(
+                                ghost_toggle(ui, self.compression_sim, "Сжатие"),
+                                "Превью сжатия соцсетей",
+                                "Симулирует артефакты TikTok / Reels и помогает оценить анти-мыло.",
+                            )
+                            .clicked()
+                            {
+                                self.compression_sim = !self.compression_sim;
+                            }
+                            if with_tip(
+                                ghost_toggle(
+                                    ui,
+                                    self.feed_preview_mode != FeedPreviewMode::Off,
+                                    self.feed_preview_mode.label(),
+                                ),
+                                "Симулятор ленты",
+                                "Накладывает макет кнопок и подписи TikTok / Shorts / Reels поверх кадра.",
+                            )
+                            .clicked()
+                            {
+                                self.feed_preview_mode = self.feed_preview_mode.next();
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+
+                    // --- FULL NLE MONITOR CANVAS ---
+                    let mon_h = (ui.available_height() - 238.0).max(220.0);
+                    let mut import_clicked = false;
+                    let hist = &mut self.nle_history;
+                    let mut on_before = |seq: &NleSequence| hist.record(seq);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), mon_h),
+                        egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                        |ui| {
+                            import_clicked = self.nle_preview.draw_nle_monitor(
+                                ui,
+                                &mut self.nle,
+                                &mut self.nle_selection,
+                                &self.crop.aspect_ratio,
+                                self.bypass,
+                                self.show_safe_zone,
+                                self.feed_preview_mode,
+                                self.compression_sim,
+                                self.effects.anti_compression,
+                                &mut on_before,
+                            );
+                        },
+                    );
+                    if import_clicked {
+                        self.import_nle_files_dialog(ctx);
+                    }
+
+                    // --- FULL NLE TRANSPORT BAR ---
+                    ui.add_space(6.0);
+                    let total_dur = self.nle.total_duration();
+                    let has_media = !self.nle.video_clips.is_empty() || !self.nle.audio_clips.is_empty();
+                    egui::Frame::none()
+                        .fill(BG_PANEL)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .rounding(Rounding::same(RADIUS_CARD))
+                        .inner_margin(egui::Margin::symmetric(12.0, 5.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if with_tip(
+                                    ghost_toggle(ui, self.loop_clip, "Цикл"),
+                                    "Зацикливание",
+                                    "Повторяет таймлайн сначала по достижении конца ролика.",
+                                )
+                                .clicked()
+                                {
+                                    self.loop_clip = !self.loop_clip;
+                                }
+                                if with_tip(
+                                    ghost_toggle(ui, self.nle_timeline.snap_enabled, "Магнит"),
+                                    "Примагничивание",
+                                    "Склеивает клипы к краям других клипов и к ползунку времени.",
+                                )
+                                .clicked()
+                                {
+                                    self.nle_timeline.snap_enabled = !self.nle_timeline.snap_enabled;
+                                }
+
+                                ui.separator();
+
+                                if with_tip(
+                                    ui.add_enabled(
+                                        has_media,
+                                        egui::Button::new(RichText::new("⏮").size(13.0).color(TEXT_SECONDARY))
+                                            .fill(Color32::TRANSPARENT)
+                                            .stroke(Stroke::NONE)
+                                            .rounding(Rounding::same(RADIUS_CTRL)),
+                                    ),
+                                    "Шаг назад (-1 кадр)",
+                                    "Сдвигает ползунок на 1 кадр назад (стрелка ←).",
+                                )
+                                .clicked()
+                                {
+                                    self.nle_preview.stop();
+                                    let t = (self.nle_preview.current_time - 1.0 / self.crop.fps.max(24) as f64).max(0.0);
+                                    self.nle_preview.request_at(&self.nle, t, false, ctx);
+                                }
+
+                                let play_fill = if self.nle_preview.is_playing { ACCENT } else { BG_ACTIVE_TILE };
+                                let play_lbl = if self.nle_preview.is_playing { "⏸" } else { "▶" };
+                                if with_tip(
+                                    ui.add_enabled(
+                                        has_media,
+                                        egui::Button::new(
+                                            RichText::new(play_lbl)
+                                                .size(13.5)
+                                                .color(if has_media { TEXT_PRIMARY } else { TEXT_MUTED }),
+                                        )
+                                        .fill(play_fill)
+                                        .stroke(Stroke::NONE)
+                                        .rounding(Rounding::same(RADIUS_CTRL))
+                                        .min_size(Vec2::new(36.0, 26.0)),
+                                    ),
+                                    "Воспроизведение / Пауза (Space)",
+                                    "Запускает или ставит на паузу предпросмотр всех дорожек.",
+                                )
+                                .clicked()
+                                {
+                                    self.nle_preview.toggle_play(&self.nle, self.loop_clip, ctx);
+                                }
+
+                                if with_tip(
+                                    ui.add_enabled(
+                                        has_media,
+                                        egui::Button::new(RichText::new("⏭").size(13.0).color(TEXT_SECONDARY))
+                                            .fill(Color32::TRANSPARENT)
+                                            .stroke(Stroke::NONE)
+                                            .rounding(Rounding::same(RADIUS_CTRL)),
+                                    ),
+                                    "Шаг вперёд (+1 кадр)",
+                                    "Сдвигает ползунок на 1 кадр вперёд (стрелка →).",
+                                )
+                                .clicked()
+                                {
+                                    self.nle_preview.stop();
+                                    let t = (self.nle_preview.current_time + 1.0 / self.crop.fps.max(24) as f64).min(total_dur);
+                                    self.nle_preview.request_at(&self.nle, t, false, ctx);
+                                }
+
+                                if with_tip(
+                                    ui.add_enabled(
+                                        self.nle_selection != NleSelection::None,
+                                        egui::Button::new(RichText::new("✂ Разрез (C)").size(11.5).color(TEXT_SECONDARY))
+                                            .fill(Color32::TRANSPARENT)
+                                            .stroke(Stroke::NONE)
+                                            .rounding(Rounding::same(RADIUS_CTRL)),
+                                    ),
+                                    "Разрезать клип (C)",
+                                    "Делит выбранный видео/аудио/текстовый клип ровно по положению ползунка.",
+                                )
+                                .clicked()
+                                {
+                                    self.nle_split_selected(ctx);
+                                }
+
+                                if with_tip(
+                                    ui.add_enabled(
+                                        self.nle_history.can_undo(),
+                                        egui::Button::new(RichText::new("↶").size(13.0).color(TEXT_SECONDARY))
+                                            .fill(Color32::TRANSPARENT)
+                                            .stroke(Stroke::NONE)
+                                            .rounding(Rounding::same(RADIUS_CTRL)),
+                                    ),
+                                    "Отменить (Ctrl+Z)",
+                                    "Откатывает последнее действие на таймлайне или в инспекторе.",
+                                )
+                                .clicked()
+                                {
+                                    self.nle_undo(ctx);
+                                }
+
+                                if with_tip(
+                                    ui.add_enabled(
+                                        self.nle_history.can_redo(),
+                                        egui::Button::new(RichText::new("↷").size(13.0).color(TEXT_SECONDARY))
+                                            .fill(Color32::TRANSPARENT)
+                                            .stroke(Stroke::NONE)
+                                            .rounding(Rounding::same(RADIUS_CTRL)),
+                                    ),
+                                    "Повторить (Ctrl+Y)",
+                                    "Возвращает отменённое действие.",
+                                )
+                                .clicked()
+                                {
+                                    self.nle_redo(ctx);
+                                }
+
+                                if with_tip(
+                                    ui.add_enabled(
+                                        self.nle_selection != NleSelection::None,
+                                        egui::Button::new(RichText::new("🗑").size(12.5).color(STATUS_RED))
+                                            .fill(Color32::TRANSPARENT)
+                                            .stroke(Stroke::NONE)
+                                            .rounding(Rounding::same(RADIUS_CTRL)),
+                                    ),
+                                    "Удалить клип (Delete)",
+                                    "Удаляет выбранный клип. Shift+Delete — удалить со сдвигом (Ripple).",
+                                )
+                                .clicked()
+                                {
+                                    self.nle_delete_selected(false);
+                                }
+
+                                ui.separator();
+                                ui.label(
+                                    RichText::new(format_timecode(self.nle_preview.current_time))
+                                        .monospace()
+                                        .strong()
+                                        .size(14.5)
+                                        .color(TEXT_PRIMARY),
+                                );
+                                ui.label(
+                                    RichText::new(format!("/ {}", format_timecode(total_dur)))
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                );
+
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    with_tip(
+                                        ui.add(
+                                            egui::Slider::new(&mut self.nle_timeline.zoom, 1.0..=20.0)
+                                                .show_value(false),
+                                        ),
+                                        "Масштаб таймлайна",
+                                        "Также можно менять колёсиком мыши с зажатым Ctrl.",
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("{:.1}×", self.nle_timeline.zoom))
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(TEXT_MUTED),
+                                    );
+                                });
+                            });
+                        });
+
+                    ui.add_space(6.0);
+
+                    // --- FULL NLE MULTI-TRACK TIMELINE ---
+                    let hist_tl = &mut self.nle_history;
+                    let mut on_before_tl = |seq: &NleSequence| hist_tl.record(seq);
+                    let tl_act = self.nle_timeline.show(
+                        ui,
+                        &mut self.nle,
+                        &mut self.nle_preview.current_time,
+                        &mut self.nle_selection,
+                        &mut on_before_tl,
+                    );
+                    if tl_act.seeked {
+                        if self.nle_preview.is_playing {
+                            self.nle_preview.stop();
+                        }
+                        self.nle_preview.request_at(
+                            &self.nle,
+                            self.nle_preview.current_time,
+                            tl_act.fast_scrub,
+                            ctx,
+                        );
+                    } else if tl_act.mutated && !self.nle_preview.is_playing {
+                        self.nle_preview.request_at(&self.nle, self.nle_preview.current_time, false, ctx);
+                    }
+                } else {
                 // Monitor Sub-Header
                 ui.horizontal(|ui| {
                     let title = self
@@ -1575,25 +2267,49 @@ impl eframe::App for ShortCutApp {
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ghost_toggle(ui, self.bypass, "До / После (B)").clicked() {
+                        if with_tip(
+                            ghost_toggle(ui, self.bypass, "До / После (B)"),
+                            "Сравнение до и после (B)",
+                            "Временно отключает цветокоррекцию и эффекты, чтобы сравнить с оригиналом.",
+                        )
+                        .clicked()
+                        {
                             self.bypass = !self.bypass;
                         }
-                        if ghost_toggle(ui, self.show_safe_zone, "Сетка 9:16").clicked() {
+                        if with_tip(
+                            ghost_toggle(ui, self.show_safe_zone, "Сетка 9:16"),
+                            "Безопасная зона 9:16",
+                            "Показывает границы, где текст не перекроется интерфейсом TikTok / Shorts.",
+                        )
+                        .clicked()
+                        {
                             self.show_safe_zone = !self.show_safe_zone;
                         }
-                        if ghost_toggle(ui, self.compression_sim, "Сжатие").on_hover_text("Превью сжатия TikTok + Анти-мыло").clicked() {
+                        if with_tip(
+                            ghost_toggle(ui, self.compression_sim, "Сжатие"),
+                            "Превью сжатия TikTok",
+                            "Симулирует пережатие соцсети и помогает подобрать анти-мыло.",
+                        )
+                        .clicked()
+                        {
                             self.compression_sim = !self.compression_sim;
                         }
-                        if ghost_toggle(ui, self.feed_preview_mode != FeedPreviewMode::Off, self.feed_preview_mode.label())
-                            .on_hover_text("Симулятор интерфейса TikTok / Shorts / Reels")
-                            .clicked()
+                        if with_tip(
+                            ghost_toggle(ui, self.feed_preview_mode != FeedPreviewMode::Off, self.feed_preview_mode.label()),
+                            "Симулятор интерфейса",
+                            "Накладывает кнопки лайков, описание и нижнюю панель TikTok / Shorts / Reels.",
+                        )
+                        .clicked()
                         {
                             self.feed_preview_mode = self.feed_preview_mode.next();
                         }
                         let mute_active = self.mute_test_until.is_some();
-                        if ghost_toggle(ui, mute_active, "🔇 1.5с")
-                            .on_hover_text("Mute-Scroll тест: первые 1.8с без звука")
-                            .clicked()
+                        if with_tip(
+                            ghost_toggle(ui, mute_active, "🔇 1.5с"),
+                            "Mute-Scroll тест",
+                            "Проигрывает первые 1.8 сек без звука, чтобы проверить визуальный хук.",
+                        )
+                        .clicked()
                         {
                             if mute_active {
                                 self.mute_test_until = None;
@@ -1657,26 +2373,40 @@ impl eframe::App for ShortCutApp {
                             let meta_opt = self.project.clone();
 
                             // Left: Loop & Beat Snap
-                            if ghost_toggle(ui, self.loop_clip, "Цикл").clicked() {
+                            if with_tip(
+                                ghost_toggle(ui, self.loop_clip, "Цикл"),
+                                "Зацикливание клипа",
+                                "Автоматически повторяет текущий момент с начала до конца.",
+                            )
+                            .clicked()
+                            {
                                 self.loop_clip = !self.loop_clip;
                             }
-                            if ghost_toggle(ui, self.timeline.snap_to_beat, "Beat").clicked() {
+                            if with_tip(
+                                ghost_toggle(ui, self.timeline.snap_to_beat, "Beat"),
+                                "Привязка к битам",
+                                "Примагничивает границы клипа и ползунок к битам фоновой музыки.",
+                            )
+                            .clicked()
+                            {
                                 self.timeline.snap_to_beat = !self.timeline.snap_to_beat;
                             }
 
                             ui.separator();
 
                             // Center: Step Back, Play/Pause, Step Forward, Razor, Large Timecode
-                            if ui
-                                .add_enabled(
+                            if with_tip(
+                                ui.add_enabled(
                                     has_proj,
                                     egui::Button::new(RichText::new("⏮").size(13.0).color(TEXT_SECONDARY))
                                         .fill(Color32::TRANSPARENT)
                                         .stroke(Stroke::NONE)
                                         .rounding(Rounding::same(RADIUS_CTRL)),
-                                )
-                                .on_hover_text("-1 кадр")
-                                .clicked()
+                                ),
+                                "Шаг назад (-1 кадр)",
+                                "Сдвигает кадр ровно на 1 назад (стрелка ←).",
+                            )
+                            .clicked()
                             {
                                 if let Some(ref meta) = meta_opt {
                                     self.player.stop();
@@ -1695,7 +2425,13 @@ impl eframe::App for ShortCutApp {
                             .stroke(Stroke::NONE)
                             .rounding(Rounding::same(RADIUS_CTRL))
                             .min_size(Vec2::new(36.0, 26.0));
-                            if ui.add_enabled(has_proj, play_btn).clicked() {
+                            if with_tip(
+                                ui.add_enabled(has_proj, play_btn),
+                                "Пуск / Пауза (Space)",
+                                "Запускает или останавливает предпросмотр текущего клипа.",
+                            )
+                            .clicked()
+                            {
                                 if let Some(ref meta) = meta_opt {
                                     let (cs, ce) = self
                                         .active_clip_idx
@@ -1720,16 +2456,18 @@ impl eframe::App for ShortCutApp {
                                 }
                             }
 
-                            if ui
-                                .add_enabled(
+                            if with_tip(
+                                ui.add_enabled(
                                     has_proj,
                                     egui::Button::new(RichText::new("⏭").size(13.0).color(TEXT_SECONDARY))
                                         .fill(Color32::TRANSPARENT)
                                         .stroke(Stroke::NONE)
                                         .rounding(Rounding::same(RADIUS_CTRL)),
-                                )
-                                .on_hover_text("+1 кадр")
-                                .clicked()
+                                ),
+                                "Шаг вперёд (+1 кадр)",
+                                "Сдвигает кадр ровно на 1 вперёд (стрелка →).",
+                            )
+                            .clicked()
                             {
                                 if let Some(ref meta) = meta_opt {
                                     self.player.stop();
@@ -1737,15 +2475,18 @@ impl eframe::App for ShortCutApp {
                                 }
                             }
 
-                            if ui
-                                .add_enabled(
+                            if with_tip(
+                                ui.add_enabled(
                                     has_proj,
                                     egui::Button::new(RichText::new("✂ Разрез (C)").size(11.5).color(TEXT_SECONDARY))
                                         .fill(Color32::TRANSPARENT)
                                         .stroke(Stroke::NONE)
                                         .rounding(Rounding::same(RADIUS_CTRL)),
-                                )
-                                .clicked()
+                                ),
+                                "Бритва / Разрез (C)",
+                                "Разрезает активный клип на две части в точке ползунка.",
+                            )
+                            .clicked()
                             {
                                 self.razor_split(ctx);
                             }
@@ -1768,9 +2509,13 @@ impl eframe::App for ShortCutApp {
 
                             // Right: Zoom Slider & Live VU Meter
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.add(
-                                    egui::Slider::new(&mut self.timeline.zoom, 1.0..=16.0)
-                                        .show_value(false),
+                                with_tip(
+                                    ui.add(
+                                        egui::Slider::new(&mut self.timeline.zoom, 1.0..=16.0)
+                                            .show_value(false),
+                                    ),
+                                    "Масштаб таймлайна",
+                                    "Приближает или отдаляет шкалу времени (также Ctrl + колёсико).",
                                 );
                                 ui.label(
                                     RichText::new(format!("{:.1}×", self.timeline.zoom))
@@ -1849,6 +2594,7 @@ impl eframe::App for ShortCutApp {
                             }
                         });
                     }
+                }
                 }
             });
         } // end Editor view
@@ -2374,13 +3120,29 @@ impl ShortCutApp {
                     .desired_width(220.0),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if accent_cta_button(ui, "+ Новый проект", true).clicked() {
+                if with_tip(
+                    accent_cta_button(ui, "+ Новый проект", true),
+                    "Новый проект (Нарезки)",
+                    "Открывает длинное видео и автоматически ищет лучшие моменты для Shorts / Reels.",
+                )
+                .clicked()
+                {
                     if let Some(path) = rfd::FileDialog::new()
                         .add_filter("Видео", &["mp4", "mov", "mkv", "webm", "avi"])
                         .pick_file()
                     {
                         self.open_video_path(path, ctx);
                     }
+                }
+                ui.add_space(8.0);
+                if with_tip(
+                    secondary_button(ui, "+ Полный монтаж"),
+                    "Новый многодорожечный проект (NLE)",
+                    "Создаёт пустой таймлайн V1/V2/A1/A2/T1 как в Premiere / CapCut для сборки ролика из нескольких исходников.",
+                )
+                .clicked()
+                {
+                    self.create_new_nle_project(ctx);
                 }
             });
         });
@@ -2609,17 +3371,449 @@ impl ShortCutApp {
         }
     }
 
+    fn ui_left_media_pool(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        section_card(ui, "МЕДИАТЕКА ПРОЕКТА", |ui| {
+            if with_tip(
+                accent_cta_button(ui, "+ Добавить файлы", true),
+                "Импорт исходников",
+                "Добавляет несколько видео, картинок (PNG/JPG/WebP) или аудио (MP3/WAV/M4A) в проект. Можно также перетащить файлы в окно.",
+            )
+            .clicked()
+            {
+                self.import_nle_files_dialog(ctx);
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if with_tip(
+                    secondary_button(ui, "+ Титр T1"),
+                    "Добавить текстовый титр",
+                    "Создаёт новый текстовый клип на дорожке T1 в позиции ползунка.",
+                )
+                .clicked()
+                {
+                    self.nle_add_text_at_playhead();
+                }
+                if self.project.is_some()
+                    && with_tip(
+                        ghost_button(ui, "← Из Нарезок"),
+                        "Импортировать сцены из Нарезок",
+                        "Копирует отмеченные моменты, цвет, музыку и заголовки из вкладки «Нарезки».",
+                    )
+                    .clicked()
+                {
+                    self.send_smart_cuts_to_nle(ctx);
+                }
+            });
+        });
+
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("Исходники ({})", self.nle.assets.len()))
+                    .strong()
+                    .size(12.5)
+                    .color(TEXT_PRIMARY),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new("Клик +V1/+V2/+A1")
+                        .size(10.5)
+                        .color(TEXT_MUTED),
+                );
+            });
+        });
+        ui.add_space(4.0);
+
+        let mut add_req: Option<(String, TargetTrack)> = None;
+        let mut del_asset_id: Option<String> = None;
+
+        egui::ScrollArea::vertical()
+            .id_salt("nle_media_pool_scroll")
+            .show(ui, |ui| {
+                if self.nle.assets.is_empty() {
+                    ui.add_space(16.0);
+                    ui.label(
+                        RichText::new("Перетащите сюда видео, картинки или музыку — они появятся в медиатеке.")
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                    );
+                }
+
+                let assets_snap = self.nle.assets.clone();
+                for asset in &assets_snap {
+                    egui::Frame::none()
+                        .fill(BG_CARD)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .rounding(Rounding::same(RADIUS_CTRL))
+                        .inner_margin(egui::Margin::same(8.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if asset.kind == MediaKind::Image {
+                                    if let Some(tid) = self.nle_preview.get_asset_thumb(asset, ctx) {
+                                        ui.image((tid, Vec2::new(40.0, 28.0)));
+                                    }
+                                }
+                                ui.vertical(|ui| {
+                                    let badge_col = match asset.kind {
+                                        MediaKind::Video => ACCENT,
+                                        MediaKind::Image => STATUS_AMBER,
+                                        MediaKind::Audio => STATUS_GREEN,
+                                    };
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(asset.kind.badge())
+                                                .strong()
+                                                .size(9.5)
+                                                .color(badge_col),
+                                        );
+                                        let short_name: String = asset.filename.chars().take(20).collect();
+                                        ui.label(
+                                            RichText::new(short_name)
+                                                .size(11.5)
+                                                .color(TEXT_PRIMARY),
+                                        )
+                                        .on_hover_text(&asset.path);
+                                    });
+                                    let info = match asset.kind {
+                                        MediaKind::Video => {
+                                            format!("{:.1}с • {}×{}", asset.duration, asset.width, asset.height)
+                                        }
+                                        MediaKind::Image => {
+                                            format!("{}×{} • 5.0с", asset.width, asset.height)
+                                        }
+                                        MediaKind::Audio => format!("{:.1}с • аудио", asset.duration),
+                                    };
+                                    ui.label(RichText::new(info).size(10.0).color(TEXT_MUTED));
+                                });
+                            });
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                if asset.kind != MediaKind::Audio {
+                                    if with_tip(
+                                        ui.small_button("+V1"),
+                                        "Добавить на дорожку V1",
+                                        "Основной видеоряд (фоновый слой). Помещается в конец дорожки.",
+                                    )
+                                    .clicked()
+                                    {
+                                        add_req = Some((asset.id.clone(), TargetTrack::V1));
+                                    }
+                                    if with_tip(
+                                        ui.small_button("+V2"),
+                                        "Добавить на дорожку V2 (слой поверх)",
+                                        "Оверлей, B-roll, веб-камера, логотип или стикер. Можно менять масштаб и прозрачность.",
+                                    )
+                                    .clicked()
+                                    {
+                                        add_req = Some((asset.id.clone(), TargetTrack::V2));
+                                    }
+                                }
+                                if asset.kind == MediaKind::Audio || asset.has_audio {
+                                    if with_tip(
+                                        ui.small_button("+A1"),
+                                        "Добавить на дорожку A1",
+                                        "Основная аудиодорожка (музыка или речь).",
+                                    )
+                                    .clicked()
+                                    {
+                                        add_req = Some((asset.id.clone(), TargetTrack::A1));
+                                    }
+                                    if with_tip(
+                                        ui.small_button("+A2"),
+                                        "Добавить на дорожку A2",
+                                        "Дополнительная аудиодорожка (SFX, закадровый голос).",
+                                    )
+                                    .clicked()
+                                    {
+                                        add_req = Some((asset.id.clone(), TargetTrack::A2));
+                                    }
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if with_tip(
+                                        ghost_button(ui, "✕"),
+                                        "Убрать из медиатеки",
+                                        "Удаляет исходник и связанные с ним клипы из проекта (файл на диске не удаляется).",
+                                    )
+                                    .clicked()
+                                    {
+                                        del_asset_id = Some(asset.id.clone());
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+            });
+
+        if let Some((aid, track)) = add_req {
+            self.nle_history.record(&self.nle);
+            if let Some(sel) = self.nle.add_asset_to_track(&aid, track, None) {
+                self.nle_selection = sel;
+                self.nle_preview.request_at(&self.nle, self.nle_preview.current_time, false, ctx);
+                self.trigger_autosave("autosave", false);
+            }
+        }
+        if let Some(aid) = del_asset_id {
+            self.nle_history.record(&self.nle);
+            self.nle.assets.retain(|a| a.id != aid);
+            self.nle.video_clips.retain(|c| c.asset_id != aid);
+            self.nle.audio_clips.retain(|c| c.asset_id != aid);
+            self.nle_selection = NleSelection::None;
+            self.nle_preview.request_at(&self.nle, self.nle_preview.current_time, false, ctx);
+            self.trigger_autosave("autosave", false);
+        }
+    }
+
     fn ui_tab_frame(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.editor_mode == EditorMode::FullNle {
+            let mut want_reset = false;
+            let mut want_del: Option<bool> = None;
+            let mut changed_preview = false;
+            if let NleSelection::Video(idx) = self.nle_selection {
+                if let Some(clip) = self.nle.video_clips.get_mut(idx) {
+                    section_card(ui, "ТРАНСФОРМАЦИЯ КЛИПА", |ui| {
+                        ui.label(
+                            RichText::new(format!("{} ({})", clip.name, if clip.track == 0 { "V1" } else { "V2" }))
+                                .strong()
+                                .size(11.5)
+                                .color(ACCENT),
+                        );
+                        ui.add_space(4.0);
+                        changed_preview |= pro_slider_f32_tip(
+                            ui,
+                            "Масштаб",
+                            &mut clip.transform.scale,
+                            0.1..=4.0,
+                            "×",
+                            2,
+                            "Масштаб клипа",
+                            "Уменьшает или увеличивает слой. 1.00× — подгонка по ширине/высоте кадра.",
+                        );
+                        changed_preview |= pro_slider_f32_tip(
+                            ui,
+                            "Позиция X",
+                            &mut clip.transform.pos_x,
+                            -1.0..=1.0,
+                            "",
+                            2,
+                            "Смещение по горизонтали",
+                            "Двигает слой влево/вправо. Также можно таскать прямо на мониторе!",
+                        );
+                        changed_preview |= pro_slider_f32_tip(
+                            ui,
+                            "Позиция Y",
+                            &mut clip.transform.pos_y,
+                            -1.0..=1.0,
+                            "",
+                            2,
+                            "Смещение по вертикали",
+                            "Двигает слой вверх/вниз. Удобно для PiP, веб-камеры и B-roll.",
+                        );
+                        changed_preview |= pro_slider_f32_tip(
+                            ui,
+                            "Поворот",
+                            &mut clip.transform.rotation_deg,
+                            -180.0..=180.0,
+                            "°",
+                            1,
+                            "Угол поворота",
+                            "Поворачивает видео или картинку вокруг центра слоя.",
+                        );
+                        changed_preview |= pro_slider_f32_tip(
+                            ui,
+                            "Прозрачность",
+                            &mut clip.transform.opacity,
+                            0.0..=1.0,
+                            "",
+                            2,
+                            "Непрозрачность (Opacity)",
+                            "1.00 — полностью видимый слой, 0.00 — полностью прозрачный.",
+                        );
+                        ui.add_space(4.0);
+                        egui::ComboBox::from_label("Наложение")
+                            .selected_text(clip.transform.blend_mode.label())
+                            .show_ui(ui, |ui| {
+                                for bm in [
+                                    BlendMode::Normal,
+                                    BlendMode::Screen,
+                                    BlendMode::Add,
+                                    BlendMode::Multiply,
+                                    BlendMode::Overlay,
+                                ] {
+                                    if ui.selectable_value(&mut clip.transform.blend_mode, bm, bm.label()).clicked() {
+                                        changed_preview = true;
+                                    }
+                                }
+                            });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut clip.transform.flip_h, "Отразить H").changed() {
+                                changed_preview = true;
+                            }
+                            if ui.checkbox(&mut clip.transform.flip_v, "Отразить V").changed() {
+                                changed_preview = true;
+                            }
+                            if with_tip(
+                                ghost_button(ui, "Сбросить"),
+                                "Сбросить трансформацию",
+                                "Возвращает масштаб 1.0×, позицию 0/0, поворот 0° и прозрачность 100%.",
+                            )
+                            .clicked()
+                            {
+                                want_reset = true;
+                            }
+                        });
+                    });
+
+                    section_card(ui, "СКОРОСТЬ, FADE И ПЕРЕХОДЫ", |ui| {
+                        pro_slider_f32_tip(
+                            ui,
+                            "Скорость",
+                            &mut clip.speed,
+                            0.25..=4.0,
+                            "×",
+                            2,
+                            "Скорость воспроизведения",
+                            "Замедляет (< 1.0×) или ускоряет (> 1.0×) выбранный видеоклип.",
+                        );
+                        pro_slider_f32_tip(
+                            ui,
+                            "Fade In",
+                            &mut clip.fade_in,
+                            0.0..=3.0,
+                            " с",
+                            2,
+                            "Плавное появление",
+                            "Длительность проявления клипа из прозрачности/чёрного.",
+                        );
+                        pro_slider_f32_tip(
+                            ui,
+                            "Fade Out",
+                            &mut clip.fade_out,
+                            0.0..=3.0,
+                            " с",
+                            2,
+                            "Плавное затухание",
+                            "Длительность исчезновения клипа в конце.",
+                        );
+                        egui::ComboBox::from_label("Входной переход")
+                            .selected_text(clip.transition_in.label())
+                            .show_ui(ui, |ui| {
+                                for tr in [
+                                    TrailerTransition::Cut,
+                                    TrailerTransition::Fade,
+                                    TrailerTransition::DipBlack,
+                                    TrailerTransition::Flash,
+                                    TrailerTransition::ZoomIn,
+                                    TrailerTransition::WipeLeft,
+                                ] {
+                                    ui.selectable_value(&mut clip.transition_in, tr.clone(), tr.label());
+                                }
+                            });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if with_tip(
+                                secondary_button(ui, "Удалить"),
+                                "Удалить клип (Delete)",
+                                "Убирает выбранный клип с дорожки, оставляя пустой промежуток.",
+                            )
+                            .clicked()
+                            {
+                                want_del = Some(false);
+                            }
+                            if with_tip(
+                                ghost_button(ui, "Со сдвигом"),
+                                "Ripple Delete (Shift+Delete)",
+                                "Удаляет клип и сдвигает следующие клипы этой дорожки влево.",
+                            )
+                            .clicked()
+                            {
+                                want_del = Some(true);
+                            }
+                        });
+                    });
+                }
+            } else {
+                section_card(ui, "ВЫБРАННЫЙ КЛИП", |ui| {
+                    ui.label(
+                        RichText::new("Выберите видео или картинку на дорожке V1 / V2, чтобы настроить масштаб, позицию, прозрачность, режим наложения и скорость.")
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                    );
+                });
+            }
+
+            if want_reset {
+                self.nle_history.record(&self.nle);
+                if let NleSelection::Video(idx) = self.nle_selection {
+                    if let Some(c) = self.nle.video_clips.get_mut(idx) {
+                        c.transform = Default::default();
+                    }
+                }
+                changed_preview = true;
+            }
+            if let Some(ripple) = want_del {
+                self.nle_delete_selected(ripple);
+                changed_preview = true;
+            }
+            if changed_preview && !self.nle_preview.is_playing {
+                self.nle_preview.request_at(&self.nle, self.nle_preview.current_time, false, ctx);
+            }
+
+            section_card(ui, "ФОРМАТ И ЭКСПОРТ РОЛИКА", |ui| {
+                grid_selector_tips(
+                    ui,
+                    2,
+                    &mut self.crop.aspect_ratio,
+                    &[
+                        (AspectRatio::Vertical9x16, "9:16 Shorts", "Вертикальный ролик 1080×1920 для TikTok, Reels и Shorts."),
+                        (AspectRatio::Horizontal16x9, "16:9 YouTube", "Горизонтальный ролик 1920×1080 для YouTube."),
+                        (AspectRatio::Square1x1, "1:1 Квадрат", "Квадратный формат 1080×1080 для соцсетей."),
+                        (AspectRatio::Cinema239, "2.39:1 Кино", "Широкоэкранное кино с чёрными полосами."),
+                    ],
+                );
+                ui.add_space(6.0);
+                ui.label(RichText::new("Частота кадров").size(11.5).color(TEXT_MUTED));
+                segmented_control_tips(
+                    ui,
+                    &mut self.crop.fps,
+                    &[
+                        (30_u32, "30 FPS", "Стандартная частота кадров — быстрее рендерится."),
+                        (60_u32, "60 FPS", "Плавные 60 кадров/с для динамичных роликов и игр."),
+                    ],
+                );
+                ui.add_space(4.0);
+                with_tip(
+                    ui.checkbox(&mut self.crop.upscale_4k, "Апскейл 4K Ultra + строго 60 FPS"),
+                    "4K Ultra (Lanczos + CAS)",
+                    "Масштабирует финальный ролик в 4K с повышением чёткости и фиксированными 60 FPS.",
+                );
+                if self.crop.upscale_4k {
+                    self.crop.fps = 60;
+                    pro_slider_f32_tip(
+                        ui,
+                        "Детализация 4K",
+                        &mut self.crop.upscale_sharpness,
+                        0.0..=1.0,
+                        "",
+                        2,
+                        "Контрастная резкость (CAS)",
+                        "Управляет силой повышения резкости при апскейле в 4K.",
+                    );
+                }
+            });
+            return;
+        }
+
         section_card(ui, "ФОРМАТ И ТРЕЙЛЕР", |ui| {
-            grid_selector(
+            grid_selector_tips(
                 ui,
                 2,
                 &mut self.crop.aspect_ratio,
                 &[
-                    (AspectRatio::Vertical9x16, "9:16 Shorts"),
-                    (AspectRatio::Horizontal16x9, "16:9 YouTube"),
-                    (AspectRatio::Square1x1, "1:1 Квадрат"),
-                    (AspectRatio::Cinema239, "2.39:1 Кино"),
+                    (AspectRatio::Vertical9x16, "9:16 Shorts", "Вертикальный формат 1080×1920 для TikTok / Reels / Shorts."),
+                    (AspectRatio::Horizontal16x9, "16:9 YouTube", "Классический горизонтальный формат 1920×1080."),
+                    (AspectRatio::Square1x1, "1:1 Квадрат", "Квадратный формат 1080×1080."),
+                    (AspectRatio::Cinema239, "2.39:1 Кино", "Анаморфное кино 2.39:1 с полосами."),
                 ],
             );
             ui.add_space(4.0);
@@ -2766,7 +3960,14 @@ impl ShortCutApp {
             ui.add_space(6.0);
             ui.label(RichText::new("Частота кадров").size(11.5).color(TEXT_MUTED));
             ui.add_space(2.0);
-            segmented_control(ui, &mut self.crop.fps, &[(30_u32, "30 FPS"), (60_u32, "60 FPS")]);
+            segmented_control_tips(
+                ui,
+                &mut self.crop.fps,
+                &[
+                    (30_u32, "30 FPS", "Классические 30 кадров/с."),
+                    (60_u32, "60 FPS", "Плавные 60 кадров/с."),
+                ],
+            );
             ui.add_space(4.0);
             ui.checkbox(&mut self.crop.upscale_4k, "Апскейл 4K Ultra + строго 60 FPS (Lanczos + CAS)");
             if self.crop.upscale_4k {
@@ -2778,6 +3979,94 @@ impl ShortCutApp {
     }
 
     fn ui_tab_color(&mut self, ui: &mut egui::Ui) {
+        if self.editor_mode == EditorMode::FullNle {
+            let mut copy_color: Option<NleClipColor> = None;
+            let mut reset_clip_color = false;
+            if let NleSelection::Video(idx) = self.nle_selection {
+                if let Some(clip) = self.nle.video_clips.get_mut(idx) {
+                    section_card(ui, "ЦВЕТ ВЫБРАННОГО КЛИПА", |ui| {
+                        ui.label(RichText::new(&clip.name).strong().size(11.5).color(ACCENT));
+                        ui.add_space(4.0);
+                        egui::ComboBox::from_label("Пресет клипа")
+                            .selected_text(clip.color.preset.label())
+                            .show_ui(ui, |ui| {
+                                for p in [
+                                    LumetriPreset::None,
+                                    LumetriPreset::CrispClean,
+                                    LumetriPreset::MoodyDark,
+                                    LumetriPreset::TealOrange,
+                                    LumetriPreset::WarmFilm,
+                                ] {
+                                    ui.selectable_value(&mut clip.color.preset, p.clone(), p.label());
+                                }
+                            });
+                        ui.add_space(4.0);
+                        pro_slider_f32_tip(ui, "Экспозиция", &mut clip.color.exposure, -0.35..=0.35, "", 2, "Яркость клипа", "Осветляет или затемняет только выбранный клип.");
+                        pro_slider_f32_tip(ui, "Контраст", &mut clip.color.contrast, 0.65..=1.55, "", 2, "Контраст клипа", "Усиливает разницу между светлыми и тёмными участками.");
+                        pro_slider_f32_tip(ui, "Насыщенность", &mut clip.color.saturation, 0.0..=2.0, "", 2, "Насыщенность", "0.0 — чёрно-белый кадр, 2.0 — очень сочные цвета.");
+                        pro_slider_f32_tip(ui, "Температура", &mut clip.color.temperature, -0.25..=0.25, "", 2, "Баланс белого", "Влево — холоднее (синий), вправо — теплее (золотой).");
+                        pro_slider_f32_tip(ui, "Резкость", &mut clip.color.sharpness, 0.0..=1.0, "", 2, "Локальная резкость", "Повышает детализацию именно этого исходника.");
+                        pro_slider_f32_tip(ui, "Виньетка", &mut clip.color.vignette, 0.0..=0.5, "", 2, "Виньетка клипа", "Затемняет края кадра для акцента на центре.");
+                        egui::ComboBox::from_label("Фильтр клипа")
+                            .selected_text(clip.color.capcut_filter.label())
+                            .show_ui(ui, |ui| {
+                                for f in [
+                                    CapcutFilter::None,
+                                    CapcutFilter::WarmSunset,
+                                    CapcutFilter::ColdIce,
+                                    CapcutFilter::BwNoir,
+                                    CapcutFilter::VhsRgb,
+                                    CapcutFilter::FilmGrain,
+                                ] {
+                                    ui.selectable_value(&mut clip.color.capcut_filter, f.clone(), f.label());
+                                }
+                            });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if with_tip(
+                                secondary_button(ui, "Применить ко всем клипам"),
+                                "Скопировать цвет на весь ролик",
+                                "Применяет текущую цветокоррекцию этого клипа ко всем клипам на V1 и V2.",
+                            )
+                            .clicked()
+                            {
+                                copy_color = Some(clip.color.clone());
+                            }
+                            if with_tip(
+                                ghost_button(ui, "Сбросить"),
+                                "Сбросить цвет клипа",
+                                "Возвращает нейтральные значения цветокоррекции для этого клипа.",
+                            )
+                            .clicked()
+                            {
+                                reset_clip_color = true;
+                            }
+                        });
+                    });
+                }
+            }
+            if let Some(col) = copy_color {
+                self.nle_history.record(&self.nle);
+                self.nle.apply_color_to_all_video_clips(&col);
+                self.show_toast("Цвет применён ко всем видеоклипам", false);
+            }
+            if reset_clip_color {
+                self.nle_history.record(&self.nle);
+                if let NleSelection::Video(idx) = self.nle_selection {
+                    if let Some(c) = self.nle.video_clips.get_mut(idx) {
+                        c.color = NleClipColor::default();
+                    }
+                }
+            }
+            section_card(ui, "МАСТЕР-ЦВЕТ ВСЕГО РОЛИКА", |ui| {
+                with_tip(
+                    ui.checkbox(&mut self.nle.master_apply_global_grade, "Применять общую цветокоррекцию поверх всех клипов"),
+                    "Мастер-грейдинг",
+                    "Накладывает настройки Lumetri, 3D LUT и кино-оптики ниже на финальный композит всего ролика.",
+                );
+            });
+        }
+
         section_card(ui, "ЦВЕТОКОРРЕКЦИЯ LUMETRI & LUT", |ui| {
             egui::ComboBox::from_label("Пресет Lumetri")
                 .selected_text(self.effects.lumetri.preset.label())
@@ -2857,6 +4146,127 @@ impl ShortCutApp {
     }
 
     fn ui_tab_text(&mut self, ui: &mut egui::Ui) {
+        if self.editor_mode == EditorMode::FullNle {
+            section_card(ui, "ДОРОЖКА ТИТРОВ (T1)", |ui| {
+                if with_tip(
+                    accent_cta_button(ui, "+ Новый титр на T1", true),
+                    "Добавить титр",
+                    "Создаёт отдельный текстовый клип в текущей позиции ползунка. Его можно двигать на мониторе и обрезать на таймлайне.",
+                )
+                .clicked()
+                {
+                    self.nle_add_text_at_playhead();
+                }
+            });
+
+            let mut del_tx: Option<usize> = None;
+            if let NleSelection::Text(idx) = self.nle_selection {
+                if let Some(tx) = self.nle.text_clips.get_mut(idx) {
+                    section_card(ui, "РЕДАКТОР ВЫБРАННОГО ТИТРА", |ui| {
+                        ui.label(RichText::new("Текст (можно перетаскивать на мониторе)").size(11.5).color(TEXT_MUTED));
+                        ui.text_edit_multiline(&mut tx.text);
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Начало:").size(11.0).color(TEXT_MUTED));
+                            ui.add(egui::DragValue::new(&mut tx.timeline_start).speed(0.1).range(0.0..=(tx.timeline_end - 0.2).max(0.0)));
+                            ui.label(RichText::new("Конец:").size(11.0).color(TEXT_MUTED));
+                            ui.add(egui::DragValue::new(&mut tx.timeline_end).speed(0.1).range((tx.timeline_start + 0.2)..=3600.0));
+                        });
+                        ui.add_space(6.0);
+                        egui::ComboBox::from_label("Шрифт")
+                            .selected_text(&tx.font)
+                            .show_ui(ui, |ui| {
+                                for f in [
+                                    "Montserrat ExtraBold",
+                                    "Impact",
+                                    "Arial Black",
+                                    "Segoe UI",
+                                    "Georgia",
+                                    "Times New Roman",
+                                    "Consolas",
+                                    "Trebuchet MS",
+                                    "Bahnschrift",
+                                ] {
+                                    ui.selectable_value(&mut tx.font, f.to_string(), f);
+                                }
+                            });
+                        egui::ComboBox::from_label("Анимация")
+                            .selected_text(tx.animation.label())
+                            .show_ui(ui, |ui| {
+                                for a in [
+                                    TextAnimation::FadeZoom,
+                                    TextAnimation::Typewriter,
+                                    TextAnimation::PopIn,
+                                    TextAnimation::SlideUp,
+                                    TextAnimation::GlitchIn,
+                                    TextAnimation::CinemaTracking,
+                                    TextAnimation::None,
+                                ] {
+                                    ui.selectable_value(&mut tx.animation, a.clone(), a.label());
+                                }
+                            });
+                        egui::ComboBox::from_label("Подложка")
+                            .selected_text(tx.style.label())
+                            .show_ui(ui, |ui| {
+                                for s in [
+                                    BannerStyle::WhiteBox,
+                                    BannerStyle::YellowBox,
+                                    BannerStyle::RedBox,
+                                    BannerStyle::CinemaGlass,
+                                    BannerStyle::NeonGlow,
+                                    BannerStyle::CleanText,
+                                ] {
+                                    ui.selectable_value(&mut tx.style, s.clone(), s.label());
+                                }
+                            });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Цвет:").size(11.5).color(TEXT_SECONDARY));
+                            ui.color_edit_button_srgb(&mut tx.color);
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Обводка:").size(11.5).color(TEXT_SECONDARY));
+                            ui.color_edit_button_srgb(&mut tx.stroke_color);
+                            ui.checkbox(&mut tx.uppercase, "CAPS");
+                        });
+                        ui.add_space(6.0);
+                        pro_slider_i32_tip(ui, "Размер", &mut tx.font_size, 18..=140, " px", "Размер шрифта", "Базовый кегль титра в финальном разрешении.");
+                        pro_slider_i32_tip(ui, "Масштаб", &mut tx.scale_pct, 40..=250, "%", "Масштаб титра", "Дополнительное масштабирование текстового блока.");
+                        pro_slider_i32_tip(ui, "Обводка", &mut tx.stroke_width, 0..=16, " px", "Толщина обводки", "Делает текст читаемым на любом фоне.");
+                        pro_slider_f32_tip(ui, "Прозрачность", &mut tx.opacity, 0.0..=1.0, "", 2, "Opacity титра", "1.00 — полностью непрозрачный текст.");
+                        pro_slider_f32_tip(ui, "Поворот", &mut tx.rotation_deg, -45.0..=45.0, "°", 1, "Наклон титра", "Поворачивает титр на заданный угол.");
+                        pro_slider_f32_tip(ui, "Позиция X", &mut tx.x_pct, 0.05..=0.95, "", 2, "Горизонтальное положение", "Доля от ширины кадра (0.50 = ровно по центру).");
+                        pro_slider_f32_tip(ui, "Позиция Y", &mut tx.y_pct, 0.05..=0.95, "", 2, "Вертикальное положение", "Доля от высоты кадра (0.15 = верх, 0.85 = низ).");
+                        ui.add_space(6.0);
+                        if with_tip(
+                            secondary_button(ui, "Удалить титр"),
+                            "Удалить текстовый клип",
+                            "Убирает выбранный титр с дорожки T1.",
+                        )
+                        .clicked()
+                        {
+                            del_tx = Some(idx);
+                        }
+                    });
+                }
+            } else {
+                section_card(ui, "ПОДСКАЗКА", |ui| {
+                    ui.label(
+                        RichText::new("Выберите титр на дорожке T1 или нажмите «+ Новый титр на T1», чтобы редактировать шрифт, цвет, анимацию и положение.")
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                    );
+                });
+            }
+            if let Some(i) = del_tx {
+                self.nle_history.record(&self.nle);
+                if i < self.nle.text_clips.len() {
+                    self.nle.text_clips.remove(i);
+                }
+                self.nle_selection = NleSelection::None;
+            }
+            return;
+        }
+
         section_card(ui, "ТЕКСТ И СТИЛЬ ПЛАШКИ", |ui| {
             ui.label(RichText::new("Заголовок поверх видео (перетаскивается на мониторе)").size(11.5).color(TEXT_MUTED));
             ui.text_edit_multiline(&mut self.effects.banner_text);
@@ -2938,6 +4348,35 @@ impl ShortCutApp {
     }
 
     fn ui_tab_audio(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.editor_mode == EditorMode::FullNle {
+            match self.nle_selection {
+                NleSelection::Video(idx) => {
+                    if let Some(vc) = self.nle.video_clips.get_mut(idx) {
+                        section_card(ui, "ЗВУК ВЫБРАННОГО ВИДЕОКЛИПА", |ui| {
+                            ui.label(RichText::new(&vc.name).strong().size(11.5).color(ACCENT));
+                            ui.add_space(4.0);
+                            pro_slider_f32_tip(ui, "Громкость клипа", &mut vc.volume, 0.0..=2.5, "×", 2, "Уровень звука", "Регулирует громкость оригинальной звуковой дорожки этого клипа.");
+                            ui.checkbox(&mut vc.muted, "Выключить звук клипа (Mute)");
+                        });
+                    }
+                }
+                NleSelection::Audio(idx) => {
+                    if let Some(ac) = self.nle.audio_clips.get_mut(idx) {
+                        section_card(ui, "ВЫБРАННАЯ АУДИОДОРОЖКА", |ui| {
+                            ui.label(RichText::new(&ac.name).strong().size(11.5).color(STATUS_GREEN));
+                            ui.add_space(4.0);
+                            pro_slider_f32_tip(ui, "Громкость", &mut ac.volume, 0.0..=2.5, "×", 2, "Громкость аудиоклипа", "0.0 — тишина, 1.0 — оригинал, 2.5 — усиление.");
+                            pro_slider_f32_tip(ui, "Fade In", &mut ac.fade_in, 0.0..=5.0, " с", 2, "Плавное нарастание", "Длительность плавного входа звука в начале клипа.");
+                            pro_slider_f32_tip(ui, "Fade Out", &mut ac.fade_out, 0.0..=5.0, " с", 2, "Плавное затухание", "Длительность плавного ухода звука в конце клипа.");
+                            pro_slider_f32_tip(ui, "Скорость", &mut ac.speed, 0.5..=2.0, "×", 2, "Темп аудио", "Ускоряет или замедляет выбранный аудиоклип.");
+                            ui.checkbox(&mut ac.muted, "Выключить звук (Mute)");
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+
         section_card(ui, "МАСТЕРИНГ ГОЛОСА И ЛИМИТЕР", |ui| {
             let prev = self.audio.audio_preset.clone();
             egui::ComboBox::from_label("Пресет звука")

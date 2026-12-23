@@ -6,6 +6,10 @@ mod ffmpeg;
 mod highlights;
 mod license;
 mod models;
+mod nle_models;
+mod nle_preview;
+mod nle_renderer;
+mod nle_timeline;
 mod player;
 mod projects;
 mod publish_pack;
@@ -380,6 +384,8 @@ mod tests {
             show_safe_zone: true,
             version_slots: Vec::new(),
             active_version_slot: 0,
+            editor_mode: crate::nle_models::EditorMode::SmartCuts,
+            nle: crate::nle_models::NleSequence::default(),
         }
     }
 
@@ -1063,6 +1069,349 @@ mod tests {
         let probed = probe_video(&out_mp4.to_string_lossy()).unwrap();
         assert_eq!(probed.width, 1080);
         assert_eq!(probed.height, 1920);
+
+        let _ = std::fs::remove_dir_all(work_dir().join(&job_id));
+        let _ = std::fs::remove_dir_all(&tdir);
+    }
+
+    #[test]
+    fn test_nle_models_add_split_ripple_undo_redo() {
+        use crate::nle_models::{
+            MediaAsset, MediaKind, NleHistory, NleSelection, NleSequence, TargetTrack,
+        };
+
+        let mut seq = NleSequence::default();
+        let mut hist = NleHistory::default();
+
+        let a1 = seq.upsert_asset(MediaAsset {
+            id: String::new(),
+            path: r"C:\demo\a.mp4".into(),
+            filename: "a.mp4".into(),
+            kind: MediaKind::Video,
+            duration: 10.0,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_audio: true,
+        });
+        let a2 = seq.upsert_asset(MediaAsset {
+            id: String::new(),
+            path: r"C:\demo\b.png".into(),
+            filename: "b.png".into(),
+            kind: MediaKind::Image,
+            duration: 5.0,
+            width: 512,
+            height: 512,
+            fps: 0.0,
+            has_audio: false,
+        });
+        // Duplicate upsert returns same ID
+        let a1_dup = seq.upsert_asset(MediaAsset {
+            id: String::new(),
+            path: r"C:\demo\a.mp4".into(),
+            filename: "a.mp4".into(),
+            kind: MediaKind::Video,
+            duration: 10.0,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_audio: true,
+        });
+        assert_eq!(a1, a1_dup);
+
+        hist.record(&seq);
+        let s1 = seq.add_asset_to_track(&a1, TargetTrack::V1, Some(0.0)).unwrap();
+        let _s2 = seq.add_asset_to_track(&a2, TargetTrack::V2, Some(2.0)).unwrap();
+        assert_eq!(seq.video_clips.len(), 2);
+        assert!((seq.total_duration() - 10.0).abs() < 0.01);
+
+        // Split V1 clip at 4.0s
+        hist.record(&seq);
+        let right = seq.split_at(s1, 4.0).expect("split_at failed");
+        assert!(matches!(right, NleSelection::Video(2)));
+        assert!((seq.video_clips[0].source_end - 4.0).abs() < 0.01);
+        assert!((seq.video_clips[2].source_start - 4.0).abs() < 0.01);
+
+        // Undo & Redo
+        let undone = hist.undo(&seq).expect("undo failed");
+        assert_eq!(undone.video_clips.len(), 2);
+        let redone = hist.redo(&undone).expect("redo failed");
+        assert_eq!(redone.video_clips.len(), 3);
+
+        // Ripple delete first clip shifts right half back to 0.0s
+        let mut rseq = redone;
+        rseq.ripple_delete_video(0);
+        let v1_remaining = rseq.video_clips.iter().find(|c| c.track == 0).unwrap();
+        assert!((v1_remaining.timeline_start - 0.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn test_nle_import_from_smart_cuts() {
+        use crate::models::{
+            AudioSettings, ClipItem, EffectsSettings, ProjectMeta, TrailerSettings,
+        };
+        use crate::nle_models::NleSequence;
+
+        let meta = ProjectMeta {
+            path: r"C:\demo\stream.mp4".into(),
+            filename: "stream.mp4".into(),
+            duration: 90.0,
+            width: 1920,
+            height: 1080,
+            fps: 60.0,
+            has_audio: true,
+        };
+        let clips = vec![
+            ClipItem { id: "c1".into(), title: "Intro".into(), start: 5.0, end: 12.0, score: 95.0, reason: "".into(), selected: true },
+            ClipItem { id: "c2".into(), title: "Skip".into(), start: 20.0, end: 25.0, score: 50.0, reason: "".into(), selected: false },
+            ClipItem { id: "c3".into(), title: "Outro".into(), start: 40.0, end: 48.0, score: 92.0, reason: "".into(), selected: true },
+        ];
+        let mut fx = EffectsSettings::default();
+        fx.banner_text = "МОЙ РОЛИК".into();
+        fx.lumetri.contrast = 1.25;
+
+        let mut seq = NleSequence::default();
+        seq.import_from_smart_cuts(&meta, &clips, &fx, &AudioSettings::default(), &TrailerSettings::default());
+        assert_eq!(seq.video_clips.len(), 2, "Only selected scenes should import");
+        assert!((seq.video_clips[1].timeline_start - 7.0).abs() < 0.05);
+        assert!((seq.video_clips[0].color.contrast - 1.25).abs() < 0.01);
+        assert_eq!(seq.text_clips.len(), 1);
+        assert_eq!(seq.text_clips[0].text, "МОЙ РОЛИК");
+    }
+
+    #[test]
+    fn test_nle_titles_ass_generation() {
+        use crate::nle_models::NleTextClip;
+        use crate::nle_renderer::generate_nle_titles_ass;
+
+        let p = std::env::temp_dir().join(format!("mrz_nle_ass_{}.ass", std::process::id()));
+        let tcs = vec![NleTextClip::default_at("tx1".into(), "Привет NLE".into(), 0.5, 2.5)];
+        generate_nle_titles_ass(&tcs, &p, 1920, 1080).expect("generate_nle_titles_ass failed");
+        let raw = std::fs::read_to_string(&p).unwrap();
+        assert!(raw.starts_with('\u{FEFF}'), "UTF-8 BOM required for Windows FFmpeg ASS");
+        assert!(raw.contains("Привет NLE"));
+        assert!(raw.contains("PlayResX: 1920"));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn test_nle_snapshot_backcompat_with_v3() {
+        use crate::nle_models::EditorMode;
+        use crate::recovery::ProjectSnapshot;
+
+        let snap = make_dummy_snapshot(1_798_000_000, "autosave", "V4");
+        let mut obj = serde_json::to_value(&snap).unwrap().as_object().unwrap().clone();
+        obj.remove("editor_mode");
+        obj.remove("nle");
+        let parsed: ProjectSnapshot = serde_json::from_value(serde_json::Value::Object(obj))
+            .expect("v3 snapshot without NLE fields must load cleanly into v4");
+        assert_eq!(parsed.editor_mode, EditorMode::SmartCuts);
+        assert!(parsed.nle.video_clips.is_empty());
+    }
+
+    #[test]
+    fn test_nle_multi_source_compose_render() {
+        use crate::models::{
+            AspectRatio, AudioSettings, CropSettings, EffectsSettings, LumetriPreset,
+        };
+        use crate::nle_models::{
+            BlendMode, MediaAsset, MediaKind, NleClipColor, NleSequence, NleTextClip, TargetTrack,
+        };
+        use crate::nle_renderer::render_nle_sequence_internal;
+
+        let ffmpeg = find_ffmpeg().expect("Bundled ffmpeg.exe not found");
+        let tdir = std::env::temp_dir().join(format!("mrz_nle_comp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tdir);
+        std::fs::create_dir_all(&tdir).unwrap();
+
+        let v1_path = tdir.join("clip1.mp4");
+        let v2_path = tdir.join("clip2.mp4");
+        let img_path = tdir.join("overlay.png");
+
+        for (p, freq) in [(&v1_path, "440"), (&v2_path, "660")] {
+            let mut gen = Command::new(&ffmpeg);
+            no_window(&mut gen);
+            assert!(gen
+                .args([
+                    "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=24:d=2.0",
+                    "-f", "lavfi", "-i", &format!("sine=frequency={freq}:sample_rate=48000:duration=2.0"),
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-shortest", &p.to_string_lossy(),
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success());
+        }
+
+        // Create a real semi-transparent RGBA PNG overlay
+        let img = image::RgbaImage::from_pixel(160, 160, image::Rgba([10, 132, 255, 190]));
+        img.save(&img_path).unwrap();
+
+        let mut seq = NleSequence::default();
+        let id1 = seq.upsert_asset(MediaAsset {
+            id: String::new(),
+            path: v1_path.to_string_lossy().to_string(),
+            filename: "clip1.mp4".into(),
+            kind: MediaKind::Video,
+            duration: 2.0,
+            width: 640,
+            height: 360,
+            fps: 24.0,
+            has_audio: true,
+        });
+        let id2 = seq.upsert_asset(MediaAsset {
+            id: String::new(),
+            path: v2_path.to_string_lossy().to_string(),
+            filename: "clip2.mp4".into(),
+            kind: MediaKind::Video,
+            duration: 2.0,
+            width: 640,
+            height: 360,
+            fps: 24.0,
+            has_audio: true,
+        });
+        let id_img = seq.upsert_asset(MediaAsset {
+            id: String::new(),
+            path: img_path.to_string_lossy().to_string(),
+            filename: "overlay.png".into(),
+            kind: MediaKind::Image,
+            duration: 5.0,
+            width: 160,
+            height: 160,
+            fps: 0.0,
+            has_audio: false,
+        });
+
+        seq.add_asset_to_track(&id1, TargetTrack::V1, Some(0.0));
+        seq.add_asset_to_track(&id2, TargetTrack::V1, Some(2.0));
+        seq.add_asset_to_track(&id_img, TargetTrack::V2, Some(0.5));
+        seq.video_clips[2].source_end = 2.5;
+        seq.video_clips[2].transform.scale = 0.45;
+        seq.video_clips[2].transform.pos_x = 0.25;
+        seq.video_clips[2].transform.pos_y = -0.2;
+        seq.video_clips[2].transform.opacity = 0.72;
+        seq.video_clips[2].transform.rotation_deg = 12.0;
+        seq.video_clips[2].transform.blend_mode = BlendMode::Normal;
+        seq.video_clips[0].color = NleClipColor {
+            preset: LumetriPreset::TealOrange,
+            exposure: 0.04,
+            contrast: 1.12,
+            saturation: 1.18,
+            ..NleClipColor::default()
+        };
+        seq.text_clips.push(NleTextClip::default_at("tx1".into(), "FULL NLE V4".into(), 0.3, 3.0));
+
+        let mut crop = CropSettings::default();
+        crop.aspect_ratio = AspectRatio::Horizontal16x9;
+        crop.fps = 30;
+
+        let out_mp4 = tdir.join("nle_master.mp4");
+        let job_id = format!("tnle{}", std::process::id());
+        let (_nm, dur) = render_nle_sequence_internal(
+            &job_id,
+            &seq,
+            &crop,
+            &EffectsSettings::default(),
+            &AudioSettings::default(),
+            Some(&out_mp4),
+            None,
+            &mut |_, _| {},
+        )
+        .expect("render_nle_sequence_internal failed");
+
+        assert!(out_mp4.is_file() && dur >= 3.8);
+        let probed = probe_video(&out_mp4.to_string_lossy()).unwrap();
+        assert_eq!(probed.width, 1920);
+        assert_eq!(probed.height, 1080);
+
+        let _ = std::fs::remove_dir_all(work_dir().join(&job_id));
+        let _ = std::fs::remove_dir_all(&tdir);
+    }
+
+    #[test]
+    fn test_nle_blend_screen_and_audio_track_mix() {
+        use crate::models::{AspectRatio, AudioSettings, CropSettings, EffectsSettings};
+        use crate::nle_models::{BlendMode, MediaAsset, MediaKind, NleSequence, TargetTrack};
+        use crate::nle_renderer::render_nle_sequence_internal;
+
+        let ffmpeg = find_ffmpeg().expect("Bundled ffmpeg.exe not found");
+        let tdir = std::env::temp_dir().join(format!("mrz_nle_bl_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tdir);
+        std::fs::create_dir_all(&tdir).unwrap();
+
+        let v1_path = tdir.join("base.mp4");
+        let v2_path = tdir.join("glow.mp4");
+        let a_path = tdir.join("music.wav");
+
+        for p in [&v1_path, &v2_path] {
+            let mut gen = Command::new(&ffmpeg);
+            no_window(&mut gen);
+            assert!(gen
+                .args([
+                    "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=24:d=1.8",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    &p.to_string_lossy(),
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success());
+        }
+        let mut ag = Command::new(&ffmpeg);
+        no_window(&mut ag);
+        assert!(ag
+            .args([
+                "-y", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=1.8",
+                "-c:a", "pcm_s16le", &a_path.to_string_lossy(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success());
+
+        let mut seq = NleSequence::default();
+        let id1 = seq.upsert_asset(MediaAsset {
+            id: String::new(), path: v1_path.to_string_lossy().into(), filename: "base.mp4".into(),
+            kind: MediaKind::Video, duration: 1.8, width: 640, height: 360, fps: 24.0, has_audio: false,
+        });
+        let id2 = seq.upsert_asset(MediaAsset {
+            id: String::new(), path: v2_path.to_string_lossy().into(), filename: "glow.mp4".into(),
+            kind: MediaKind::Video, duration: 1.8, width: 640, height: 360, fps: 24.0, has_audio: false,
+        });
+        let ida = seq.upsert_asset(MediaAsset {
+            id: String::new(), path: a_path.to_string_lossy().into(), filename: "music.wav".into(),
+            kind: MediaKind::Audio, duration: 1.8, width: 0, height: 0, fps: 0.0, has_audio: true,
+        });
+
+        seq.add_asset_to_track(&id1, TargetTrack::V1, Some(0.0));
+        seq.add_asset_to_track(&id2, TargetTrack::V2, Some(0.0));
+        seq.video_clips[1].transform.blend_mode = BlendMode::Screen;
+        seq.video_clips[1].transform.opacity = 0.55;
+        seq.add_asset_to_track(&ida, TargetTrack::A2, Some(0.0));
+
+        let mut crop = CropSettings::default();
+        crop.aspect_ratio = AspectRatio::Horizontal16x9;
+        let out_mp4 = tdir.join("blend_out.mp4");
+        let job_id = format!("tnleb{}", std::process::id());
+        render_nle_sequence_internal(
+            &job_id,
+            &seq,
+            &crop,
+            &EffectsSettings::default(),
+            &AudioSettings::default(),
+            Some(&out_mp4),
+            None,
+            &mut |_, _| {},
+        )
+        .expect("NLE blend+audio render failed");
+
+        assert!(out_mp4.is_file());
+        let probed = probe_video(&out_mp4.to_string_lossy()).unwrap();
+        assert!(probed.has_audio);
 
         let _ = std::fs::remove_dir_all(work_dir().join(&job_id));
         let _ = std::fs::remove_dir_all(&tdir);
